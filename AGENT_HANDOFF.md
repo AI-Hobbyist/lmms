@@ -1,3 +1,10 @@
+## Agent 对外工具命名（2026-12-05）
+
+- 状态 `COMPLETED`。Chat 和 MCP 统一使用 `lmms_` 开头的小写下划线工具名，校验重名和长度。MCP 拒绝旧名称。内部命令和脚本仍使用原命令 ID，已有 Chat 历史保留旧记录。
+- 改动在 `include/agent/ToolRegistry.h`、`src/agent/ToolRegistry.cpp`、`src/agent/chat/ChatTools.cpp`、`src/agent/mcp/McpProtocol.cpp`，及 `ChatRequestTest.cpp`、`McpProtocolTest.cpp`、`doc/agent/chat-delivery.md`。分支 `dev`，打包基于构建时工作树，原有未跟踪文件保留。
+- `PASS` Windows Release 编译，开发产物 `build/Release/lmms.exe`。本次目标为主程序和相关测试，开发插件沿用 `build/Release/plugins`。`PASS` ChatRequestTest（13 项含初始化及清理）和真实回环 HTTP 的 McpProtocolTest::publicToolNames。生命周期测试 `SKIPPED（用户政策）`。日志位于 `build/agent-tool-names-*.log`。无可靠额度读数。
+- `PASS` 自解压包 `build/packages/lmms-agent-tool-names-win64.exe`，SHA256 `1B49557A7AA94819935AFCA4F7467B6FC3D215A64BA3E865B67AF3830A337EF3`。固定目标 `D:\Program Files\LMMS`，内嵌清单仅替换主程序，VerifyOnly 核验通过。外部 Agent 实际连接及安装验收 `MANUAL/PENDING`。升级后客户端从 `tools/list` 刷新名称。
+
 ## 当前交接：节点标签宽度自适应增量包（2026-11-22）
 
 - 已用上一轮 Windows Release 主程序补打 `build/packages/lmms-node-label-autowidth-win64.exe`，SHA256 `800EAAE8E0E04ACC991234A85F4EDA2C6E45A809C5DAFA441D114C3F879BF541`。沿用上一包的 VST 运行文件与配套符号，替换主程序及配套 PDB。

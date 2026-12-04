@@ -10,6 +10,7 @@
 #include <QUuid>
 #include <QTimer>
 #include <QPointer>
+#include <QSet>
 #include <cmath>
 
 namespace lmms::agent::mcp {
@@ -284,27 +285,48 @@ void McpProtocol::handle(const HttpRequest& request, HttpMcpServer::Reply reply)
 			reply(failure(200, -32602, "This tool list is not paginated.", id));
 			return;
 		}
-		reply(success(id, {{"tools", ToolRegistry::tools()}}));
+		QJsonArray tools;
+		QSet<QString> names;
+		for (const auto& value : ToolRegistry::tools())
+		{
+			auto tool = value.toObject();
+			const auto name = ToolRegistry::publicToolName(tool.value("name").toString());
+			if (name.isEmpty() || names.contains(name))
+			{
+				reply(failure(200, -32603, "The MCP tool catalog contains an invalid or duplicate public name.", id));
+				return;
+			}
+			names.insert(name);
+			tool.insert("name", name);
+			tools.append(tool);
+		}
+		reply(success(id, {{"tools", tools}}));
 		return;
 	}
 	if (method == "tools/call")
 	{
-		const auto name = params.value("name");
-		if (!name.isString() || (params.contains("arguments") && !params.value("arguments").isObject()))
+		const auto name = params.value("name").toString();
+		if (name.isEmpty() || (params.contains("arguments") && !params.value("arguments").isObject()))
 		{
 			reply(failure(200, -32602, "tools/call requires a name and object arguments.", id));
 			return;
 		}
-		bool exported = false;
+		QString command;
 		for (const auto& tool : ToolRegistry::tools())
 		{
-			if (tool.toObject().value("name") == name)
+			const auto candidate = tool.toObject().value("name").toString();
+			const auto publicName = ToolRegistry::publicToolName(candidate);
+			if (publicName == name)
 			{
-				exported = true;
-				break;
+				if (!command.isEmpty())
+				{
+					reply(failure(200, -32603, "The MCP tool name is ambiguous.", id));
+					return;
+				}
+				command = candidate;
 			}
 		}
-		if (!exported)
+		if (command.isEmpty())
 		{
 			reply(failure(200, -32602, "Unknown MCP tool.", id));
 			return;
@@ -322,7 +344,7 @@ void McpProtocol::handle(const HttpRequest& request, HttpMcpServer::Reply reply)
 			reply(failure(503, -32603, "The MCP command queue is full.", id));
 			return;
 		}
-		m_queue.push_back({id, name.toString(), params.value("arguments").toObject(), std::move(reply)});
+		m_queue.push_back({id, command, params.value("arguments").toObject(), std::move(reply)});
 		if (!m_scheduled && !m_executing)
 		{
 			m_scheduled = true;

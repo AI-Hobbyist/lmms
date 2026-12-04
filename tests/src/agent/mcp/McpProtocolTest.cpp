@@ -1,6 +1,8 @@
 #include <QtTest>
 #include <QEventLoop>
 #include <QJsonDocument>
+#include <QRegularExpression>
+#include <QSet>
 #include <QTcpSocket>
 #include <QTimer>
 #include "agent/mcp/McpProtocol.h"
@@ -58,7 +60,7 @@ private slots:
 		new McpProtocol(server);
 		QVERIFY(server.start(0, token));
 	}
-	void discoveryLifecycle()
+	void publicToolNames()
 	{
 		const auto response = initialize();
 		QVERIFY(!session.isEmpty());
@@ -71,7 +73,24 @@ private slots:
 		QVERIFY(initialized.endsWith("\r\n\r\n"));
 		const auto listed = body(exchange(R"({"jsonrpc":"2.0","id":"tools","method":"tools/list"})"));
 		QCOMPARE(listed.value("id").toString(), QString("tools"));
-		QCOMPARE(listed.value("result").toObject().value("tools").toArray(), lmms::agent::ToolRegistry::tools());
+		const auto tools = listed.value("result").toObject().value("tools").toArray();
+		QCOMPARE(tools.size(), lmms::agent::ToolRegistry::tools().size());
+		const QRegularExpression namePattern("^lmms_[a-z0-9]+(?:_[a-z0-9]+)*$");
+		QSet<QString> names;
+		for (const auto& value : tools)
+		{
+			const auto name = value.toObject().value("name").toString();
+			QVERIFY(name.size() <= 64 && namePattern.match(name).hasMatch());
+			QVERIFY(!names.contains(name));
+			names.insert(name);
+		}
+		QVERIFY(names.contains("lmms_query_song_summary"));
+		const auto current = body(
+			exchange(R"({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"lmms_query_song_summary"}})"));
+		QVERIFY(current.contains("result"));
+		const auto legacy
+			= body(exchange(R"({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"query.songSummary"}})"));
+		QCOMPARE(legacy.value("error").toObject().value("code").toInt(), -32602);
 		QVERIFY(exchange({}, {}, "GET").startsWith("HTTP/1.1 405"));
 		QVERIFY(body(exchange(R"({"jsonrpc":"2.0","id":3,"method":"ping"})")).contains("result"));
 	}

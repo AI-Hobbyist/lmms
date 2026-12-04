@@ -2,6 +2,7 @@
 #include "agent/CommandBus.h"
 
 #include <QJsonDocument>
+#include <QRegularExpression>
 
 namespace lmms::agent {
 namespace {
@@ -18,6 +19,18 @@ QJsonObject objectSchema(const QJsonObject& properties = {}, const QJsonArray& r
 {
 	return {{"type", "object"}, {"properties", properties}, {"required", required}, {"additionalProperties", false}};
 }
+}
+
+QString ToolRegistry::publicToolName(QString command)
+{
+	static const QRegularExpression acronymBoundary("([A-Z])([A-Z][a-z])");
+	static const QRegularExpression wordBoundary("([a-z0-9])([A-Z])");
+	static const QRegularExpression validName("\\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\\z");
+	command.replace(acronymBoundary, "\\1_\\2");
+	command.replace(wordBoundary, "\\1_\\2");
+	command.replace('.', '_');
+	const auto name = "lmms_" + command.toLower();
+	return name.size() <= 64 && validName.match(name).hasMatch() ? name : QString{};
 }
 
 QJsonArray ToolRegistry::tools()

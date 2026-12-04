@@ -41,7 +41,7 @@ private slots:
 		QVERIFY(!catalog.nameForCommand("agent.runScript").isEmpty());
 		QVERIFY(catalog.nameForCommand("agent.getContext").isEmpty());
 		const auto name = catalog.nameForCommand(descriptor.name);
-		QCOMPARE(name, QStringLiteral("lmms_chat_dcatalog_uprobe"));
+		QCOMPARE(name, QStringLiteral("lmms_chat_catalog_probe"));
 		const QJsonObject call{
 			{"id", "call-1"}, {"name", name}, {"arguments", QJsonObject{{"value", 7}}}, {"command", "project.clear"}};
 		ChatToolCall resolved;

@@ -4,6 +4,14 @@
 
 ## 增量包
 
+### 工具名称更新（2026-12-05）
+
+内置 Chat 和 MCP 共用 `lmms_` 开头的小写下划线工具名，最长 64 个字符。例如，轨道改名使用 `lmms_track_set_name`，工程摘要使用 `lmms_query_song_summary`，Chat 网页搜索使用 `lmms_chat_web_search`。命名由注册的内部命令 ID 生成，目录加载时检查无效名称和重名。
+
+升级后，MCP 客户端应重新调用 `tools/list` 获取工具名，并更新写死的 `tools/call.params.name`。实时调用只接受新名称。历史 Chat 记录仍会保留原名称，继续使用工具时可开启新会话。脚本内的命令 ID 仍使用 `track.setName` 等原格式。
+
+Windows x64 自解压增量包位于 `build/packages/lmms-agent-tool-names-win64.exe`，目标目录为 `D:\Program Files\LMMS`，替换清单只有 `lmms.exe`。已用 `VerifyOnly` 核验包内文件和安装基线。
+
 | 项目 | 值 |
 | --- | --- |
 | 路径 | `D:\UserData\Desktop\Project\lmms\build\packages\lmms-agent-chat-20261117-213718-win64.zip` |

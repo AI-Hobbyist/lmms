@@ -14,14 +14,6 @@ namespace {
 QString message(const char* source)
 { return QCoreApplication::translate("AgentChat", source); }
 
-QString wireName(QString command)
-{
-	// Escape underscores first so dots and existing underscores cannot collide.
-	command.replace("_", "_u");
-	command.replace(".", "_d");
-	return "lmms_" + command;
-}
-
 bool validDefinition(const QJsonObject& definition)
 {
 	static const QRegularExpression namePattern("^[a-zA-Z0-9_-]{1,64}$");
@@ -47,7 +39,7 @@ bool ChatToolCatalog::load(QString& error, const QJsonArray& localTools)
 	{
 		auto definition = value.toObject();
 		const auto command = definition.value("name").toString();
-		const auto name = wireName(command);
+		const auto name = ToolRegistry::publicToolName(command);
 		definition.insert("name", name);
 		if (command.isEmpty() || !validDefinition(definition) || byWireName.contains(name))
 		{
@@ -62,7 +54,7 @@ bool ChatToolCatalog::load(QString& error, const QJsonArray& localTools)
 	{
 		auto definition = value.toObject();
 		const auto command = definition.value("name").toString();
-		const auto name = wireName(command);
+		const auto name = ToolRegistry::publicToolName(command);
 		definition.insert("name", name);
 		if (command.isEmpty() || !validDefinition(definition) || byWireName.contains(name))
 		{
@@ -84,15 +76,15 @@ QJsonArray ChatToolCatalog::definitions() const
 
 QString ChatToolCatalog::nameForCommand(const QString& command) const
 {
-	const auto name = wireName(command);
+	const auto name = ToolRegistry::publicToolName(command);
 	return m_byWireName.value(name).value("command") == command ? name : QString{};
 }
 
 bool ChatToolCatalog::isLocal(const QString& command) const
-{ return m_byWireName.value(wireName(command)).value("local").toBool(); }
+{ return m_byWireName.value(ToolRegistry::publicToolName(command)).value("local").toBool(); }
 
 QString ChatToolCatalog::description(const QString& command) const
-{ return m_byWireName.value(wireName(command)).value("description").toString(); }
+{ return m_byWireName.value(ToolRegistry::publicToolName(command)).value("description").toString(); }
 
 bool ChatToolCatalog::resolve(const QJsonObject& call, ChatToolCall& resolved, QString& error) const
 {

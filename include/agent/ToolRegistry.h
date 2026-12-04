@@ -14,6 +14,7 @@ class LMMS_EXPORT ToolRegistry
 {
 public:
 	static QJsonArray tools();
+	static QString publicToolName(QString command);
 	static QJsonObject commandHelp(const QString& name);
 	static QString commandManual();
 };
