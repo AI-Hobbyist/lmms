@@ -1648,3 +1648,11 @@
 - 原生 Qt Windows 用例 nodeWorkflowTriggerWall PASS，检查默认值、静音隐藏、连续静音重新触发不显示、总线峰值恢复后重现、自定义时长、关闭筛选，以及节点模式共用窗口。其余设备和项目组合 MANUAL/PENDING，生命周期用例 SKIPPED（用户禁止）。截图 build/ui-baseline/node-trigger-wall-silence.png。
 - 正式固定目标 D:/Program Files/LMMS 的 build/packages/lmms-trigger-wall-silence-win64-incremental.exe。6 项负载、PDB 哈希和 VerifyOnly PASS，未安装。SHA256 0862F5662E867A5EF40A7A6062E56B38F62CEACD4B1AB92314D7890BE7A22CF2。
 - 日志位于 build/trigger-wall-silence-{build,native-test,package}.log。本节随 dev 阶段提交，远端状态以 git ls-remote origin refs/heads/dev 核对。已有未跟踪缓存、日志与二进制保留。
+
+## Global Trigger Wall 固定轨道顺序
+
+- COMPLETED。经典和节点共用排序，三列分别将歌曲直接轨道排在节拍轨道之前，组内按编辑器位置，轨内再按片段起点或 Pattern 顺序。静音筛选后只排可见条目，恢复自动插回轨道位置；拖动重排由 65 ms 刷新读取。
+- 主程序与定向用例使用 buildtools/build.py --window Release 构建 PASS。开发主程序为 build/Release/lmms.exe，原生用例加载同目录 plugins 下的插件。
+- 原生 Qt Windows 用例 nodeWorkflowTriggerWallOrder PASS。用真实触发记录接口逆序输入两组混合事件，并调用编辑器拖动重排入口，核对实际窗口卡片从上到下排序。早期直接播放夹具通过排序断言但退出未完成，最终用例只注入排序所需事件并正常退出。单独的节点项目完整播放验收 MANUAL/PENDING。生命周期用例 SKIPPED（用户禁止）。
+- 固定目标 D:/Program Files/LMMS 的 build/packages/lmms-trigger-wall-track-order-win64-incremental.exe 通过 6 项负载、PDB 哈希和 VerifyOnly，未安装。SHA256 A36371EC77A35C2D10AE328E5AED44105D10A4FE958E74087132A380F6ABF8C1。
+- 日志 build/trigger-wall-track-order-{build,native-test,package}.log，截图 build/ui-baseline/node-trigger-wall-track-order.png。修改 src/gui/MainWindow.cpp、tests/ui/UiBaselineCapture.cpp 和本交接。dev 阶段远端状态以 git ls-remote origin refs/heads/dev 核对。保留既有未跟踪缓存、日志和二进制。

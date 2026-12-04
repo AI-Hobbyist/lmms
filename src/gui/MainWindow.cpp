@@ -969,6 +969,10 @@ struct TriggerWallItem
 	QList<QRectF> notes;
 	qreal previewPosition = 0;
 	QList<qreal> waveform;
+	bool fromPattern = false;
+	qsizetype trackOrder = 0;
+	tick_t clipStart = 0;
+	qsizetype clipOrder = 0;
 
 	bool matchesStructure(const TriggerWallItem& other) const
 	{
@@ -1706,14 +1710,9 @@ void MainWindow::refreshGlobalTriggerMonitor()
 		return;
 	}
 	auto* song = Engine::getSong();
-	auto events = !song->isStopped()
+	const auto events = !song->isStopped()
 		? NodePatternTriggers::recent(std::nullopt, true)
 		: std::vector<NodePatternTriggers::Trigger>{};
-	std::stable_sort(events.begin(), events.end(), [](const auto& left, const auto& right) {
-		const bool leftDirect = left.songClip != nullptr;
-		const bool rightDirect = right.songClip != nullptr;
-		return std::tie(leftDirect, left.pattern, left.kind) < std::tie(rightDirect, right.pattern, right.kind);
-	});
 
 	const auto mode = song->playMode() == Song::PlayMode::Song ? Song::PlayMode::Song : Song::PlayMode::Pattern;
 	const auto position = song->getPlayPos(mode);
@@ -1740,8 +1739,10 @@ void MainWindow::refreshGlobalTriggerMonitor()
 		Clip* clip = nullptr;
 		QString label;
 		tick_t clipTick = 0;
+		TriggerWallItem item;
+		item.fromPattern = !event.songClip;
 
-		if (!event.songClip)
+		if (item.fromPattern)
 		{
 			const auto* pattern = PatternTrack::findPatternTrack(event.pattern);
 			const auto member = std::find(patternMembers.cbegin(), patternMembers.cend(), event.track);
@@ -1750,6 +1751,8 @@ void MainWindow::refreshGlobalTriggerMonitor()
 				continue;
 			}
 			track = *member;
+			item.trackOrder = std::distance(patternMembers.cbegin(), member);
+			item.clipOrder = event.pattern;
 			clip = track->getClip(event.pattern);
 			if (!clip)
 			{
@@ -1766,11 +1769,13 @@ void MainWindow::refreshGlobalTriggerMonitor()
 				continue;
 			}
 			track = *songTrack;
+			item.trackOrder = std::distance(songTracks.cbegin(), songTrack);
 			const auto& trackClips = track->getClips();
 			if (const auto clipIt = std::find(trackClips.cbegin(), trackClips.cend(), event.songClip);
 				clipIt != trackClips.cend())
 			{
 				clip = *clipIt;
+				item.clipOrder = std::distance(trackClips.cbegin(), clipIt);
 			}
 			else
 			{
@@ -1779,6 +1784,7 @@ void MainWindow::refreshGlobalTriggerMonitor()
 					srcIt != sources.cend())
 				{
 					clip = *srcIt;
+					item.clipOrder = trackClips.size() + std::distance(sources.cbegin(), srcIt);
 				}
 			}
 			if (!clip)
@@ -1786,6 +1792,7 @@ void MainWindow::refreshGlobalTriggerMonitor()
 				continue;
 			}
 			label = tr("Song Editor · %1").arg(track->name());
+			item.clipStart = clip->startPosition().getTicks();
 			clipTick = songTick - clip->startPosition().getTicks() - clip->startTimeOffset().getTicks();
 		}
 
@@ -1795,7 +1802,6 @@ void MainWindow::refreshGlobalTriggerMonitor()
 		if (m_globalTriggerMonitor->hidesTrigger(event, bus, now)) { continue; }
 
 		const auto clipLength = std::max(1, clip->length().getTicks());
-		TriggerWallItem item;
 		item.kind = event.kind;
 		item.pattern = label;
 		item.timelinePosition = timelinePosition;
@@ -1871,6 +1877,10 @@ void MainWindow::refreshGlobalTriggerMonitor()
 		items.append(std::move(item));
 	}
 
+	std::stable_sort(items.begin(), items.end(), [](const auto& left, const auto& right) {
+		return std::tie(left.fromPattern, left.trackOrder, left.clipStart, left.clipOrder)
+			< std::tie(right.fromPattern, right.trackOrder, right.clipStart, right.clipOrder);
+	});
 	m_globalTriggerMonitor->finishSilenceRefresh(now);
 	m_globalTriggerMonitor->updateRows(items, timelineName, timelinePosition, song->getTempo());
 }

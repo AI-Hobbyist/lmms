@@ -73,6 +73,7 @@
 #include "MainWindow.h"
 #include "MidiDummy.h"
 #include "NotePlayHandle.h"
+#include "NodePatternTriggers.h"
 
 #include <QAction>
 #include "MidiClip.h"
@@ -410,6 +411,7 @@ private slots:
 			|| arguments.contains(QStringLiteral("nodeWorkflowImportedPatternAndAutomation"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowTriggerLcd"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowTriggerWall"))
+			|| arguments.contains(QStringLiteral("nodeWorkflowTriggerWallOrder"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowDnBTriggerLcd"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowInstrumentLayers"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowAudioSignalThreshold"))
@@ -2116,6 +2118,106 @@ private slots:
 		QVERIFY(dialog->isVisible());
 		breadcrumb->linkActivated(QStringLiteral("root"));
 		QVERIFY(dialog->isVisible());
+		dialog->close();
+	}
+
+	void nodeWorkflowTriggerWallOrder()
+	{
+		class TriggerHandle final : public PlayHandle
+		{
+		public:
+			TriggerHandle() : PlayHandle(Type::NotePlayHandle) {}
+			void play(SampleFrame*) override {}
+			bool isFinished() const override { return false; }
+			bool isFromTrack(const Track*) const override { return false; }
+		};
+
+		auto* song = Engine::getSong();
+		auto* patterns = Engine::patternStore();
+		auto* window = m_gui->mainWindow();
+		song->setModified(false);
+		song->createNewProject();
+
+		auto* songTop = dynamic_cast<InstrumentTrack*>(song->tracks().front());
+		auto* songBottom = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		auto* patternTop = dynamic_cast<InstrumentTrack*>(patterns->tracks().front());
+		auto* patternBottom = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, patterns));
+		QVERIFY(songTop && songBottom && patternTop && patternBottom);
+		songTop->setName(QStringLiteral("Song A"));
+		songBottom->setName(QStringLiteral("Song B"));
+		patternTop->setName(QStringLiteral("Pattern A"));
+		patternBottom->setName(QStringLiteral("Pattern B"));
+
+		const auto start = TimePos::stepPosition(4);
+		const auto addNote = [](Clip* clip) {
+			auto* midi = dynamic_cast<MidiClip*>(clip);
+			if (!midi) { return false; }
+			midi->setClipType(MidiClip::Type::MelodyClip);
+			midi->addNote(Note(TimePos(24), TimePos(0), 60));
+			return true;
+		};
+		auto* songTopClip = songTop->createClip(start);
+		auto* songBottomClip = songBottom->createClip(start);
+		QVERIFY(addNote(songTopClip));
+		QVERIFY(addNote(songBottomClip));
+		QVERIFY(addNote(patternTop->getClip(0)));
+		QVERIFY(addNote(patternBottom->getClip(0)));
+
+		window->showGlobalTriggerMonitor();
+		auto* dialog = window->findChild<QWidget*>("nodeWorkflowTriggerWallDialog");
+		QTRY_VERIFY(dialog && dialog->isVisible());
+		auto* silence = dialog->findChild<QCheckBox*>("triggerWallSilenceEnabled");
+		QVERIFY(silence);
+		silence->setChecked(false);
+		const auto trackOrder = [dialog] {
+			auto cards = dialog->findChildren<QWidget*>("nodeWorkflowTriggerWallCard");
+			std::sort(cards.begin(), cards.end(),
+				[](const QWidget* left, const QWidget* right) { return left->y() < right->y(); });
+			QStringList result;
+			for (auto* card : cards)
+			{
+				for (const auto* label : card->findChildren<QLabel*>())
+				{
+					const auto text = label->text();
+					if (text.contains(QStringLiteral(" · ")))
+					{
+						result.append(text.section(QStringLiteral(" · "), -1));
+					}
+				}
+			}
+			return result;
+		};
+
+		const auto stopPlayback = qScopeGuard([song] { song->stop(); });
+		song->playSong();
+		song->togglePause();
+		song->setPlayPos(start.getTicks(), Song::PlayMode::Song);
+		// Feed the real monitor in reverse track order without queuing audio jobs.
+		TriggerHandle patternBottomHandle, patternTopHandle, songBottomHandle, songTopHandle;
+		const auto note = NodePatternTriggers::Kind::Note;
+		NodePatternTriggers::record(patternBottom, 0, note, 0, &patternBottomHandle, 60);
+		NodePatternTriggers::record(patternTop, 0, note, 0, &patternTopHandle, 60);
+		NodePatternTriggers::record(songBottom, -1, note, 0, &songBottomHandle, 60, songBottomClip);
+		NodePatternTriggers::record(songTop, -1, note, 0, &songTopHandle, 60, songTopClip);
+		const QStringList initial{"Song A", "Song B", "Pattern A", "Pattern B"};
+		QTRY_COMPARE(trackOrder(), initial);
+
+		const auto findTrackView = [](TrackContainerView* editor, const Track* track) -> TrackView* {
+			const auto& views = editor->trackViews();
+			const auto view = std::find_if(
+				views.cbegin(), views.cend(), [track](TrackView* candidate) { return candidate->getTrack() == track; });
+			return view == views.cend() ? nullptr : *view;
+		};
+		auto* songEditor = m_gui->songEditor()->m_editor;
+		auto* patternEditor = m_gui->patternEditor()->m_editor;
+		auto* songView = findTrackView(songEditor, songBottom);
+		auto* patternView = findTrackView(patternEditor, patternBottom);
+		QVERIFY(songView && patternView);
+		songEditor->moveTrackView(songView, 0);
+		patternEditor->moveTrackView(patternView, 0);
+		const QStringList reordered{"Song B", "Song A", "Pattern B", "Pattern A"};
+		QTRY_COMPARE(trackOrder(), reordered);
+		capture(dialog, "node-trigger-wall-track-order");
 		dialog->close();
 	}
 
