@@ -11648,6 +11648,26 @@ Please visit http://lmms.sf.net/wiki for documentation on LMMS.</source>
         <source>Trigger Row Hide Delay</source>
         <translation>トリガー行の非表示遅延</translation>
     </message>
+    <message>
+        <source>Global Trigger Wall</source>
+        <translation>グローバルトリガーウォール</translation>
+    </message>
+    <message>
+        <source>Global Trigger Monitor</source>
+        <translation>グローバルトリガーモニター</translation>
+    </message>
+    <message>
+        <source>Song Editor timeline</source>
+        <translation>ソングエディターのタイムライン</translation>
+    </message>
+    <message>
+        <source>Pattern Editor timeline</source>
+        <translation>パターンエディターのタイムライン</translation>
+    </message>
+    <message>
+        <source>Song Editor · %1</source>
+        <translation>ソングエディター · %1</translation>
+    </message>
 </context>
 <context>
     <name>lmms::gui::MalletsInstrumentView</name>

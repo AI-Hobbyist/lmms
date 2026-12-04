@@ -15,6 +15,7 @@
 namespace lmms
 {
 
+class Clip;
 class PlayHandle;
 class Track;
 
@@ -47,30 +48,42 @@ public:
 		std::optional<tick_t> playbackTick;
 		Clock::time_point playbackTime;
 		const Track* track = nullptr;
+		const Clip* songClip = nullptr;
 	};
 
 	static bool watches(const Track* track)
 	{
-		return track && (watchingAll() || s_track.load(std::memory_order_relaxed) == track);
+		return track && (monitoring() || watchingAll() || s_track.load(std::memory_order_relaxed) == track);
 	}
 
 	static bool watchingAll() { return s_all.load(std::memory_order_relaxed); }
+	static bool monitoring() { return s_monitor.load(std::memory_order_relaxed); }
 
 	static void watch(const Track* track, bool all = false)
 	{
 		const std::lock_guard lock(s_mutex);
-		for (std::size_t i = 0; i < s_used.load(std::memory_order_relaxed); ++i)
+		if (!monitoring())
 		{
-			s_active[i].handle.store(nullptr, std::memory_order_relaxed);
-			s_active[i].finishedAt.store(0, std::memory_order_relaxed);
+			clearLocked();
 		}
-		s_used.store(0, std::memory_order_release);
 		s_track.store(track, std::memory_order_relaxed);
 		s_all.store(all, std::memory_order_relaxed);
 	}
 
+	static void setMonitoring(bool enabled)
+	{
+		const std::lock_guard lock(s_mutex);
+		s_monitor.store(enabled, std::memory_order_relaxed);
+	}
+
+	static void clear()
+	{
+		const std::lock_guard lock(s_mutex);
+		clearLocked();
+	}
+
 	static void record(const Track* track, int pattern, Kind kind, tick_t tick, const PlayHandle* handle,
-		int key = -1)
+		int key = -1, const Clip* songClip = nullptr)
 	{
 		if (!watches(track))
 		{
@@ -113,7 +126,7 @@ public:
 		}
 		auto& slot = s_active[index];
 		slot.finishedAt.store(0, std::memory_order_relaxed);
-		slot.trigger = {pattern, kind, tick, {}, {}, {}, track};
+		slot.trigger = {pattern, kind, tick, {}, {}, {}, track, songClip};
 		if (kind == Kind::Step)
 		{
 			slot.trigger.notes.set(0);
@@ -174,7 +187,7 @@ public:
 		}
 	}
 
-	static std::vector<Trigger> recent(std::optional<Kind> kind)
+	static std::vector<Trigger> recent(std::optional<Kind> kind, bool global = false)
 	{
 		struct ObservedTrigger
 		{
@@ -189,9 +202,14 @@ public:
 		{
 			const std::lock_guard lock(s_mutex);
 			const auto used = s_used.load(std::memory_order_relaxed);
+			const auto* watchedTrack = s_track.load(std::memory_order_relaxed);
 			for (std::size_t i = 0; i < used; ++i)
 			{
 				const auto& slot = s_active[i];
+				if (!global && (slot.trigger.songClip || (!watchingAll() && slot.trigger.track != watchedTrack)))
+				{
+					continue;
+				}
 				const bool active = slot.handle.load(std::memory_order_acquire) != nullptr;
 				const auto finished = slot.finishedAt.load(std::memory_order_relaxed);
 				if ((active || (finished > 0 && nowMs - finished < delay))
@@ -219,7 +237,8 @@ public:
 			}
 			const auto match = std::find_if(grouped.begin(), grouped.end(), [&entry](const ObservedTrigger& observed) {
 				const auto& row = observed.trigger;
-				return row.track == entry.track && row.pattern == entry.pattern && row.kind == entry.kind;
+				return row.track == entry.track && row.pattern == entry.pattern && row.kind == entry.kind
+					&& row.songClip == entry.songClip;
 			});
 			if (match == grouped.end())
 			{
@@ -251,6 +270,17 @@ public:
 	}
 
 private:
+	static void clearLocked()
+	{
+		const auto used = s_used.load(std::memory_order_relaxed);
+		for (std::size_t i = 0; i < used; ++i)
+		{
+			s_active[i].handle.store(nullptr, std::memory_order_relaxed);
+			s_active[i].finishedAt.store(0, std::memory_order_relaxed);
+		}
+		s_used.store(0, std::memory_order_release);
+	}
+
 	struct ActiveTrigger
 	{
 		std::atomic<const PlayHandle*> handle{nullptr};
@@ -265,6 +295,7 @@ private:
 
 	inline static std::atomic<const Track*> s_track{nullptr};
 	inline static std::atomic<bool> s_all{false};
+	inline static std::atomic<bool> s_monitor{false};
 	inline static std::atomic<int> s_hideDelayMs{DefaultHideDelayMs};
 	inline static std::mutex s_mutex;
 	inline static std::atomic<std::size_t> s_used{0};

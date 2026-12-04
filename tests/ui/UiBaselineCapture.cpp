@@ -2035,53 +2035,66 @@ private slots:
 		auto* window = m_gui->mainWindow();
 		auto* song = Engine::getSong();
 		song->setModified(false);
-		song->createNodeProject();
+		song->createNewProject();
+		QVERIFY(QMetaObject::invokeMethod(window, "updateViewMenu"));
+		auto* menuAction = window->findChild<QAction*>("globalTriggerMonitorAction");
+		QVERIFY(menuAction && menuAction->isEnabled());
+		QVERIFY(!menuAction->icon().isNull());
+		menuAction->trigger();
+		auto* dialog = window->findChild<QWidget*>("nodeWorkflowTriggerWallDialog");
+		QTRY_VERIFY(dialog && dialog->isVisible());
+		QCOMPARE(dialog->windowTitle(), QStringLiteral("Global Trigger Wall"));
+		QCOMPARE(dialog->findChildren<QWidget*>("nodeWorkflowTriggerWallColumn").size(), 3);
+		QVERIFY(dialog->height() <= dialog->screen()->availableGeometry().height());
+
+		auto* track = dynamic_cast<InstrumentTrack*>(song->tracks().front());
+		QVERIFY(track);
+		const auto start = TimePos::stepPosition(4);
+		auto* clip = dynamic_cast<MidiClip*>(track->createClip(start));
+		QVERIFY(clip);
+		clip->addNote(Note(TimePos(24), TimePos(0), 60));
+		auto* engine = Engine::audioEngine();
+		bool available = false;
+		engine->storeAudioDevice();
+		engine->setAudioDevice(new UiManualAudioDevice(available, engine), false);
+		auto restoreAudio = qScopeGuard([song, engine] {
+			song->stop();
+			engine->restoreAudioDevice();
+		});
+		QVERIFY(available);
+		song->playSong();
+		song->setPlayPos(start.getTicks(), Song::PlayMode::Song);
+		QVERIFY(track->play(start, engine->framesPerPeriod(), 0));
+		QTRY_VERIFY(dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview"));
+		const auto labels = dialog->findChildren<QLabel*>();
+		QVERIFY(std::any_of(labels.cbegin(), labels.cend(),
+			[](const QLabel* label) { return label->text() == QStringLiteral("1.2.000"); }));
+		QVERIFY(std::any_of(labels.cbegin(), labels.cend(), [track](const QLabel* label) {
+			return label->text().contains(QStringLiteral("Song Editor")) && label->text().contains(track->name());
+		}));
+		capture(dialog, "node-trigger-wall");
+		song->stop();
+		engine->renderNextPeriod();
+		engine->restoreAudioDevice();
+		restoreAudio.dismiss();
+		QVERIFY(song->convertToNodeProject(m_config.filePath("global-trigger-monitor.mmpn")));
 		window->showNodeWorkflow();
 		auto* editor = window->findChild<QMdiSubWindow*>("nodeWorkflowEditor");
 		QVERIFY(editor);
 		auto* breadcrumb = editor->findChild<QLabel*>("nodeWorkflowBreadcrumb");
 		auto* lcd = editor->findChild<QScrollArea*>("nodeWorkflowTriggerLcd");
-		QVERIFY(breadcrumb && lcd);
-
+		auto* rootAction = editor->findChild<QToolButton*>("nodeWorkflowTriggerMonitor");
+		QVERIFY(breadcrumb && lcd && rootAction);
+		rootAction->click();
+		QVERIFY(dialog->isVisible());
 		breadcrumb->linkActivated(QStringLiteral("pattern"));
 		QTRY_VERIFY(lcd->isVisible());
-		QVERIFY(lcd->widget());
-		auto* child = lcd->widget();
-		const auto point = child->rect().center();
-		QContextMenuEvent contextMenu(QContextMenuEvent::Mouse, point, child->mapToGlobal(point));
-		QApplication::sendEvent(child, &contextMenu);
-
-		auto* dialog = window->findChild<QWidget*>("nodeWorkflowTriggerWallDialog");
-		QTRY_VERIFY(dialog && dialog->isVisible());
-		QCOMPARE(dialog->findChildren<QWidget*>("nodeWorkflowTriggerWallColumn").size(), 3);
-		QVERIFY(dialog->height() <= dialog->screen()->availableGeometry().height());
-
-		auto* patterns = Engine::patternStore();
-		auto* clip = dynamic_cast<MidiClip*>(patterns->tracks().front()->getClip(0));
-		QVERIFY(clip);
-		clip->setSteps(16);
-		clip->setStep(4, true);
-		auto* engine = Engine::audioEngine();
-		bool available = false;
-		engine->storeAudioDevice();
-		engine->setAudioDevice(new UiManualAudioDevice(available, engine), false);
-		const auto restoreAudio = qScopeGuard([song, engine] {
-			song->stop();
-			engine->restoreAudioDevice();
-		});
-		QVERIFY(available);
-		song->playPattern();
-		const auto step = TimePos::stepPosition(4);
-		song->setPlayPos(step.getTicks(), Song::PlayMode::Pattern);
-		QVERIFY(patterns->play(step, engine->framesPerPeriod(), 0, 0));
-		QTRY_VERIFY(dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview"));
-		const auto labels = dialog->findChildren<QLabel*>();
-		QVERIFY(std::any_of(labels.cbegin(), labels.cend(),
-			[](const QLabel* label) { return label->text() == QStringLiteral("1.2.000"); }));
-		capture(dialog, "node-trigger-wall");
+		QVERIFY(!rootAction->isVisible());
+		QVERIFY(lcd->contextMenuPolicy() != Qt::CustomContextMenu);
+		QVERIFY(dialog->isVisible());
 		breadcrumb->linkActivated(QStringLiteral("root"));
-		QVERIFY(!dialog->isVisible());
-		engine->renderNextPeriod();
+		QVERIFY(dialog->isVisible());
+		dialog->close();
 	}
 
 	void nodeWorkflowTriggerLcd()

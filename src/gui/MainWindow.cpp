@@ -366,6 +366,11 @@ MainWindow::MainWindow() :
 
 MainWindow::~MainWindow()
 {
+	if (m_globalTriggerMonitorTimer)
+	{
+		m_globalTriggerMonitorTimer->stop();
+	}
+	NodePatternTriggers::setMonitoring(false);
 	for( PluginView *view : m_tools )
 	{
 		delete view->model();
@@ -543,9 +548,25 @@ void MainWindow::finalize()
 		}
 		updateNodeEditorAction();
 	});
+	m_globalTriggerMonitorAction = new QAction(embed::getIconPixmap("trigger_monitor"),
+		tr("Global Trigger Monitor"), this);
+	m_globalTriggerMonitorAction->setObjectName("globalTriggerMonitorAction");
+	connect(m_globalTriggerMonitorAction, &QAction::triggered, this, &MainWindow::showGlobalTriggerMonitor);
+
+	m_globalTriggerMonitorTimer = new QTimer(this);
+	m_globalTriggerMonitorTimer->setInterval(65);
+	connect(m_globalTriggerMonitorTimer, &QTimer::timeout, this, &MainWindow::refreshGlobalTriggerMonitor);
+
 	auto* song = Engine::getSong();
 	connect(song, &Song::projectLoaded, this, &MainWindow::updateNodeEditorAction);
 	connect(song, &Song::projectFileNameChanged, this, &MainWindow::updateNodeEditorAction);
+	connect(song, &Song::playbackStateChanged, this, [this, song] {
+		if (song->isStopped())
+		{
+			clearGlobalTriggerMonitor();
+		}
+	});
+	connect(song, &Song::projectAboutToReset, this, &MainWindow::clearGlobalTriggerMonitor);
 	m_viewMenu = new QMenu( this );
 	menuBar()->addMenu( m_viewMenu )->setText( tr( "&View" ) );
 	connect( m_viewMenu, SIGNAL(aboutToShow()),
@@ -1172,6 +1193,34 @@ private:
 	TriggerWallPreview* m_preview = nullptr;
 };
 
+QFont loadTriggerMonitorFont(const QFont& baseFont)
+{
+	QFont triggerFont = baseFont;
+	auto* config = ConfigManager::inst();
+	const auto language = config->value("app", "language").isEmpty()
+		? QLocale().name() : config->value("app", "language");
+	const auto fontRegion = language.startsWith("ja") ? QStringLiteral("ja")
+		: language.startsWith("ko") ? QStringLiteral("ko")
+		: language.startsWith("zh") ? QStringLiteral("zh_hans") : QStringLiteral("latin");
+	const auto fontPath = config->defaultThemeDir() + QStringLiteral("/trigger-lcd/fusion-pixel-12px-monospaced-")
+		+ fontRegion + QStringLiteral(".ttf");
+	static QHash<QString, QStringList> triggerFontFamilies;
+	if (!triggerFontFamilies.contains(fontPath))
+	{
+		triggerFontFamilies.insert(fontPath,
+			QFontDatabase::applicationFontFamilies(QFontDatabase::addApplicationFont(fontPath)));
+	}
+	const auto& fontFamilies = triggerFontFamilies[fontPath];
+	if (!fontFamilies.isEmpty())
+	{
+		triggerFont.setFamily(fontFamilies.front());
+	}
+	triggerFont.setPixelSize(12);
+	return triggerFont;
+}
+
+} // namespace
+
 class TriggerWallDialog final : public QDialog
 {
 public:
@@ -1180,7 +1229,7 @@ public:
 		, m_monoFont(monoFont)
 	{
 		setObjectName("nodeWorkflowTriggerWallDialog");
-		setWindowTitle(tr("Beat Trigger Wall"));
+		setWindowTitle(QCoreApplication::translate("lmms::gui::MainWindow", "Global Trigger Wall"));
 		setModal(false);
 		setStyleSheet(
 			QStringLiteral("QDialog#nodeWorkflowTriggerWallDialog { background: #1b1f26; }"
@@ -1204,7 +1253,7 @@ public:
 		headerLayout->setContentsMargins(16, 6, 16, 6);
 		headerLayout->setSpacing(12);
 
-		auto* titleLabel = new QLabel(tr("Beat Trigger Wall"), header);
+		auto* titleLabel = new QLabel(windowTitle(), header);
 		titleLabel->setStyleSheet(QStringLiteral(
 			"color: #e6edf3; font-size: 14px; font-weight: 700; background: transparent; border: none;"));
 		headerLayout->addWidget(titleLabel);
@@ -1232,9 +1281,12 @@ public:
 		bezelLayout->setContentsMargins(10, 10, 10, 10);
 		bezelLayout->setSpacing(10);
 
-		m_columns[0] = createColumn(tr("Step"), QStringLiteral("#2ee59d"), bezel);
-		m_columns[1] = createColumn(tr("Note"), QStringLiteral("#38bdf8"), bezel);
-		m_columns[2] = createColumn(tr("Audio"), QStringLiteral("#f59e0b"), bezel);
+		m_columns[0] = createColumn(QCoreApplication::translate("lmms::gui::MainWindow", "Step"),
+			QStringLiteral("#2ee59d"), bezel);
+		m_columns[1] = createColumn(QCoreApplication::translate("lmms::gui::MainWindow", "Note"),
+			QStringLiteral("#38bdf8"), bezel);
+		m_columns[2] = createColumn(QCoreApplication::translate("lmms::gui::MainWindow", "Audio"),
+			QStringLiteral("#f59e0b"), bezel);
 		for (const auto& col : m_columns)
 		{
 			bezelLayout->addWidget(col.frame, 1);
@@ -1274,8 +1326,49 @@ public:
 		}
 	}
 
+	void setOnHidden(std::function<void()> callback)
+	{
+		m_onHidden = std::move(callback);
+	}
+
+	QList<qreal> cachedWaveform(SampleClip& sampleClip)
+	{
+		const auto& sample = sampleClip.sample();
+		const auto buffer = sample.buffer();
+		if (!buffer || buffer->size() == 0)
+		{
+			return {};
+		}
+		const WaveformKey key{buffer.get(), buffer->size(), sample.reversed()};
+		if (const auto it = m_waveformCache.constFind(key); it != m_waveformCache.cend())
+		{
+			return it.value();
+		}
+		const auto frames = buffer->size();
+		const auto bins = std::min<std::size_t>(64, frames);
+		const bool reversed = sample.reversed();
+		QList<qreal> waveform;
+		waveform.reserve(static_cast<qsizetype>(bins));
+		for (std::size_t bin = 0; bin < bins; ++bin)
+		{
+			const auto begin = bin * frames / bins;
+			const auto end = (bin + 1) * frames / bins;
+			const auto stride = std::max<std::size_t>(1, (end - begin) / 16);
+			qreal peak = 0;
+			for (auto frame = begin; frame < end; frame += stride)
+			{
+				const auto& value = buffer->data()[reversed ? frames - 1 - frame : frame];
+				peak = std::max({peak, qreal(std::abs(value[0])), qreal(std::abs(value[1]))});
+			}
+			waveform.append(std::min(peak, qreal(1)));
+		}
+		m_waveformCache.insert(key, waveform);
+		return waveform;
+	}
+
 	void clear()
 	{
+		m_waveformCache.clear();
 		for (auto& col : m_columns)
 		{
 			col.items.clear();
@@ -1285,7 +1378,33 @@ public:
 		}
 	}
 
+protected:
+	void hideEvent(QHideEvent* event) override
+	{
+		QDialog::hideEvent(event);
+		if (!event->spontaneous() && m_onHidden)
+		{
+			m_onHidden();
+		}
+	}
+
 private:
+	struct WaveformKey
+	{
+		const void* buffer = nullptr;
+		std::size_t frames = 0;
+		bool reversed = false;
+
+		bool operator==(const WaveformKey& other) const
+		{
+			return buffer == other.buffer && frames == other.frames && reversed == other.reversed;
+		}
+	};
+
+	friend size_t qHash(const WaveformKey& key, size_t seed = 0) noexcept
+	{
+		return qHashMulti(seed, key.buffer, key.frames, key.reversed);
+	}
 	struct ColumnState
 	{
 		QFrame* frame = nullptr;
@@ -1390,9 +1509,212 @@ private:
 	QLabel* m_timelineLabel = nullptr;
 	QLabel* m_playheadLabel = nullptr;
 	ColumnState m_columns[3];
+	std::function<void()> m_onHidden;
+	QHash<WaveformKey, QList<qreal>> m_waveformCache;
 };
 
-} // namespace
+void MainWindow::showGlobalTriggerMonitor()
+{
+	if (!m_globalTriggerMonitor)
+	{
+		m_globalTriggerMonitor = new TriggerWallDialog(loadTriggerMonitorFont(font()), this);
+		const QPointer<QTimer> timer(m_globalTriggerMonitorTimer);
+		m_globalTriggerMonitor->setOnHidden([timer] {
+			if (timer)
+			{
+				timer->stop();
+			}
+			NodePatternTriggers::setMonitoring(false);
+		});
+	}
+	NodePatternTriggers::setMonitoring(true);
+	if (m_globalTriggerMonitorTimer && !m_globalTriggerMonitorTimer->isActive())
+	{
+		m_globalTriggerMonitorTimer->start();
+	}
+	m_globalTriggerMonitor->show();
+	m_globalTriggerMonitor->raise();
+	m_globalTriggerMonitor->activateWindow();
+	refreshGlobalTriggerMonitor();
+}
+
+void MainWindow::clearGlobalTriggerMonitor()
+{
+	NodePatternTriggers::clear();
+	if (m_globalTriggerMonitor)
+	{
+		m_globalTriggerMonitor->clear();
+	}
+}
+
+void MainWindow::refreshGlobalTriggerMonitor()
+{
+	if (!m_globalTriggerMonitor || !m_globalTriggerMonitor->isVisible())
+	{
+		return;
+	}
+	auto* song = Engine::getSong();
+	auto events = !song->isStopped()
+		? NodePatternTriggers::recent(std::nullopt, true)
+		: std::vector<NodePatternTriggers::Trigger>{};
+	std::stable_sort(events.begin(), events.end(), [](const auto& left, const auto& right) {
+		const bool leftDirect = left.songClip != nullptr;
+		const bool rightDirect = right.songClip != nullptr;
+		return std::tie(leftDirect, left.pattern, left.kind) < std::tie(rightDirect, right.pattern, right.kind);
+	});
+
+	const auto mode = song->playMode() == Song::PlayMode::Song ? Song::PlayMode::Song : Song::PlayMode::Pattern;
+	const auto position = song->getPlayPos(mode);
+	const auto& meter = song->getTimeSigModel();
+	const auto timelinePosition = QStringLiteral("%1.%2.%3")
+		.arg(position.getBar() + 1)
+		.arg(position.getBeatWithinBar(meter) + 1)
+		.arg(position.getTickWithinBeat(meter), 3, 10, QLatin1Char('0'));
+	const QString timelineName = mode == Song::PlayMode::Song
+		? tr("Song Editor timeline")
+		: tr("Pattern Editor timeline");
+
+	const auto& patternMembers = Engine::patternStore()->tracks();
+	const auto& songTracks = song->tracks();
+	const tick_t songTick = song->getPlayPos(Song::PlayMode::Song).getTicks();
+
+	QList<TriggerWallItem> items;
+	items.reserve(static_cast<qsizetype>(events.size()));
+
+	for (const auto& event : events)
+	{
+		Track* track = nullptr;
+		Clip* clip = nullptr;
+		QString label;
+		tick_t clipTick = 0;
+
+		if (!event.songClip)
+		{
+			const auto* pattern = PatternTrack::findPatternTrack(event.pattern);
+			const auto member = std::find(patternMembers.cbegin(), patternMembers.cend(), event.track);
+			if (!pattern || member == patternMembers.cend() || event.pattern < 0 || event.pattern >= (*member)->numOfClips())
+			{
+				continue;
+			}
+			track = *member;
+			clip = track->getClip(event.pattern);
+			if (!clip)
+			{
+				continue;
+			}
+			label = pattern->name() + QStringLiteral(" · ") + track->name();
+			clipTick = event.playbackTick.value_or(event.tick);
+		}
+		else
+		{
+			const auto songTrack = std::find(songTracks.cbegin(), songTracks.cend(), event.track);
+			if (songTrack == songTracks.cend())
+			{
+				continue;
+			}
+			track = *songTrack;
+			const auto& trackClips = track->getClips();
+			if (const auto clipIt = std::find(trackClips.cbegin(), trackClips.cend(), event.songClip);
+				clipIt != trackClips.cend())
+			{
+				clip = *clipIt;
+			}
+			else
+			{
+				const auto sources = song->nodePianoRollSources(*track);
+				if (const auto srcIt = std::find(sources.cbegin(), sources.cend(), event.songClip);
+					srcIt != sources.cend())
+				{
+					clip = *srcIt;
+				}
+			}
+			if (!clip)
+			{
+				continue;
+			}
+			label = tr("Song Editor · %1").arg(track->name());
+			clipTick = songTick - clip->startPosition().getTicks() - clip->startTimeOffset().getTicks();
+		}
+
+		const auto clipLength = std::max(1, clip->length().getTicks());
+		TriggerWallItem item;
+		item.kind = event.kind;
+		item.pattern = label;
+		item.timelinePosition = timelinePosition;
+
+		switch (event.kind)
+		{
+			case NodePatternTriggers::Kind::Step:
+			{
+				auto* midiClip = dynamic_cast<MidiClip*>(clip);
+				if (!midiClip || midiClip->steps() <= 0)
+				{
+					continue;
+				}
+				item.type = tr("Step");
+				item.steps.reserve(midiClip->steps());
+				for (int step = 0; step < midiClip->steps(); ++step)
+				{
+					item.steps.append(midiClip->noteAtStep(step) != nullptr);
+				}
+				item.playhead = NodePatternTriggers::stepIndex(event.tick);
+				item.fired = event.notes.test(0);
+				const auto stepLength = TimePos::stepPosition(midiClip->steps()).getTicks();
+				item.previewPosition = std::clamp(qreal(clipTick) / std::max(1, stepLength), 0.0, 1.0);
+				break;
+			}
+			case NodePatternTriggers::Kind::Note:
+			{
+				const auto* midiClip = dynamic_cast<const MidiClip*>(clip);
+				if (!midiClip)
+				{
+					continue;
+				}
+				item.type = tr("Note");
+				const QStringList names{QStringLiteral("C"), QStringLiteral("C♯"), QStringLiteral("D"),
+					QStringLiteral("D♯"), QStringLiteral("E"), QStringLiteral("F"), QStringLiteral("F♯"),
+					QStringLiteral("G"), QStringLiteral("G♯"), QStringLiteral("A"), QStringLiteral("A♯"),
+					QStringLiteral("B")};
+				QStringList values;
+				for (int key = 0; key < NumKeys; ++key)
+				{
+					if (event.notes.test(key))
+					{
+						values.append(names.at(key % KeysPerOctave)
+							+ QString::number(key / KeysPerOctave + FirstOctave));
+					}
+				}
+				if (values.isEmpty())
+				{
+					continue;
+				}
+				item.detail = values.join(QStringLiteral(" / "));
+				item.notes = MidiClipView::notePreviewGeometry(*midiClip);
+				item.previewPosition = std::clamp(qreal(clipTick) / clipLength, 0.0, 1.0);
+				break;
+			}
+			case NodePatternTriggers::Kind::Audio:
+			{
+				auto* sampleClip = dynamic_cast<SampleClip*>(clip);
+				if (!sampleClip)
+				{
+					continue;
+				}
+				item.type = tr("Audio");
+				const auto sample = QFileInfo(sampleClip->sampleFile()).fileName();
+				item.detail = sample.isEmpty() ? sampleClip->name() : sample;
+				item.waveform = m_globalTriggerMonitor->cachedWaveform(*sampleClip);
+				const auto length = std::max(1, sampleClip->sampleLength().getTicks());
+				item.previewPosition = std::clamp(qreal(clipTick) / length, 0.0, 1.0);
+				break;
+			}
+		}
+
+		items.append(std::move(item));
+	}
+
+	m_globalTriggerMonitor->updateRows(items, timelineName, timelinePosition, song->getTempo());
+}
 
 static AudioBusHandle* nodeWorkflowAudioBus(Track& track)
 {
@@ -1544,7 +1866,12 @@ void MainWindow::showNodeWorkflow()
 	breadcrumb->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
 	breadcrumb->setFocusPolicy(Qt::StrongFocus);
 	controls->addWidget(breadcrumb);
-	const auto setBreadcrumb = [breadcrumb](const QList<QPair<QString, QString>>& segments) {
+	auto* triggerMonitor = makeTool("trigger_monitor", tr("Global Trigger Monitor"));
+	triggerMonitor->setObjectName("nodeWorkflowTriggerMonitor");
+	connect(triggerMonitor, &QToolButton::clicked, this, &MainWindow::showGlobalTriggerMonitor);
+	const auto setBreadcrumb = [breadcrumb, triggerMonitor](const QList<QPair<QString, QString>>& segments,
+		bool root = false) {
+		triggerMonitor->setVisible(root);
 		breadcrumb->ensurePolished();
 		const auto linkColor = breadcrumb->palette().color(QPalette::WindowText).name();
 		QStringList parts;
@@ -1687,6 +2014,7 @@ void MainWindow::showNodeWorkflow()
 	});
 	connect(signalMenu, &QMenu::aboutToHide, signalMenu, [config] { config->saveConfigFile(); });
 	controls->addWidget(signalFlow);
+	controls->addWidget(triggerMonitor);
 	auto* zoom = new QToolButton(content);
 	zoom->setObjectName("nodeWorkflowZoom");
 	zoom->setText(QStringLiteral("100%"));
@@ -1777,14 +2105,8 @@ void MainWindow::showNodeWorkflow()
 		}
 	};
 	auto displayedTriggers = std::make_shared<QList<DisplayRow>>();
-	auto triggerWall = std::make_shared<QPointer<TriggerWallDialog>>();
 	const auto clearTriggers
-		= [triggerLcd, triggerTimer, triggerTrack, triggerAll, displayedTriggers, globalTriggerTitle, triggerWall] {
-			  if (*triggerWall)
-			  {
-				  (*triggerWall)->clear();
-				  (*triggerWall)->hide();
-			  }
+		= [triggerLcd, triggerTimer, triggerTrack, triggerAll, displayedTriggers, globalTriggerTitle] {
 		if (triggerTimer->isActive())
 		{
 			NodePatternTriggers::watch(nullptr);
@@ -1802,29 +2124,9 @@ void MainWindow::showNodeWorkflow()
 		triggerKind->reset();
 	});
 	connect(song, &Song::projectAboutToReset, triggerLcd, clearTriggers);
-	QFont triggerFont = triggerLcd->font();
-	const auto language = config->value("app", "language").isEmpty()
-		? QLocale().name() : config->value("app", "language");
-	const auto fontRegion = language.startsWith("ja") ? QStringLiteral("ja")
-		: language.startsWith("ko") ? QStringLiteral("ko")
-		: language.startsWith("zh") ? QStringLiteral("zh_hans") : QStringLiteral("latin");
-	const auto fontPath = config->defaultThemeDir() + QStringLiteral("/trigger-lcd/fusion-pixel-12px-monospaced-")
-		+ fontRegion + QStringLiteral(".ttf");
-	static QHash<QString, QStringList> triggerFontFamilies;
-	if (!triggerFontFamilies.contains(fontPath))
-	{
-		triggerFontFamilies.insert(fontPath,
-			QFontDatabase::applicationFontFamilies(QFontDatabase::addApplicationFont(fontPath)));
-	}
-	const auto& fontFamilies = triggerFontFamilies[fontPath];
-	if (!fontFamilies.isEmpty())
-	{
-		triggerFont.setFamily(fontFamilies.front());
-	}
-	triggerFont.setPixelSize(12);
+	const QFont triggerFont = loadTriggerMonitorFont(triggerLcd->font());
 	const auto refreshTriggers = [this, song, triggerTrack, triggerAll, triggerKind, triggerLcd,
-		triggerFont,
-									 displayedTriggers, clearTriggers, triggerWall] {
+		triggerFont, displayedTriggers, clearTriggers] {
 		if (!*triggerTrack && !*triggerAll)
 		{
 			clearTriggers();
@@ -1938,58 +2240,8 @@ void MainWindow::showNodeWorkflow()
 					}
 				}
 			}
-			else if (auto* sampleClip = dynamic_cast<SampleClip*>(clip);
-				sampleClip && *triggerWall && (*triggerWall)->isVisible())
-			{
-				const auto& sample = sampleClip->sample();
-				const auto buffer = sample.buffer();
-				const auto frames = buffer->size();
-				const auto bins = std::min<std::size_t>(64, frames);
-				const bool reversed = sample.reversed();
-				row.waveform.reserve(bins);
-				for (std::size_t bin = 0; bin < bins; ++bin)
-				{
-					const auto begin = bin * frames / bins;
-					const auto end = (bin + 1) * frames / bins;
-					const auto stride = std::max<std::size_t>(1, (end - begin) / 16);
-					qreal peak = 0;
-					for (auto frame = begin; frame < end; frame += stride)
-					{
-						const auto& value = buffer->data()[reversed ? frames - 1 - frame : frame];
-						peak = std::max({peak, qreal(std::abs(value[0])), qreal(std::abs(value[1]))});
-					}
-					row.waveform.append(std::min(peak, qreal(1)));
-				}
-				const auto length = std::max(1, sampleClip->sampleLength().getTicks());
-				row.previewPosition = std::clamp(qreal(clipTick) / length, 0.0, 1.0);
-			}
 			rows.append(std::move(row));
 		}
-		const auto syncTriggerWall = [&](const QList<DisplayRow>& wallRows) {
-			if (!*triggerWall || !(*triggerWall)->isVisible()) { return; }
-			QList<TriggerWallItem> items;
-			items.reserve(wallRows.size());
-			for (const auto& r : wallRows)
-			{
-				TriggerWallItem item;
-				item.kind = r.kind;
-				item.pattern = r.pattern;
-				item.type = r.type;
-				item.detail = r.detail;
-				item.timelinePosition = r.timelinePosition;
-				item.steps = r.steps;
-				item.playhead = r.playhead;
-				item.fired = r.fired;
-				item.notes = r.notes;
-				item.previewPosition
-					= r.kind == TriggerKind::Note && r.notePosition >= 0 ? r.notePosition : r.previewPosition;
-				item.waveform = r.waveform;
-				items.append(std::move(item));
-			}
-			const QString timelineName
-				= mode == Song::PlayMode::Song ? tr("Song Editor timeline") : tr("Pattern Editor timeline");
-			(*triggerWall)->updateRows(items, timelineName, timelinePosition, song->getTempo());
-		};
 		if (rows == *displayedTriggers && triggerLcd->widget())
 		{
 			const auto strips = triggerLcd->widget()->findChildren<QWidget*>("nodeWorkflowTriggerStepStrip");
@@ -2007,7 +2259,6 @@ void MainWindow::showNodeWorkflow()
 					static_cast<TriggerNoteStrip*>(previews.at(noteIndex++))->movePlayhead(row.notePosition);
 				}
 			}
-			syncTriggerWall(rows);
 			return;
 		}
 		const int scrollPosition = triggerLcd->verticalScrollBar()->value();
@@ -2058,19 +2309,8 @@ void MainWindow::showNodeWorkflow()
 		rowsLayout->addStretch();
 		triggerLcd->setWidget(list);
 		triggerLcd->verticalScrollBar()->setValue(scrollPosition);
-		syncTriggerWall(rows);
 		*displayedTriggers = std::move(rows);
 	};
-	triggerLcd->setContextMenuPolicy(Qt::CustomContextMenu);
-	connect(triggerLcd, &QWidget::customContextMenuRequested, triggerLcd,
-		[triggerTrack, triggerAll, triggerWall, triggerFont, refreshTriggers, triggerLcd](const QPoint&) {
-			if (!*triggerAll && !*triggerTrack) { return; }
-			if (!*triggerWall) { *triggerWall = new TriggerWallDialog(triggerFont, triggerLcd); }
-			(*triggerWall)->show();
-			(*triggerWall)->raise();
-			(*triggerWall)->activateWindow();
-			refreshTriggers();
-		});
 	connect(triggerTimer, &QTimer::timeout, triggerLcd, refreshTriggers);
 	connect(song, &Song::playbackStateChanged, triggerLcd, [song, triggerTrack, triggerAll, refreshTriggers] {
 		if ((*triggerTrack || *triggerAll) && song->isStopped())
@@ -4686,7 +4926,7 @@ void MainWindow::showNodeWorkflow()
 		customPath->clear();
 		*activeGraphScope = QStringLiteral("root/");
 		*activeTracks = nullptr;
-		setBreadcrumb({{"root", tr("Project")}, {{}, tr("Root Graph")}});
+		setBreadcrumb({{"root", tr("Project")}, {{}, tr("Root Graph")}}, true);
 		canvas->setClipboardScope(NodeWorkflowCanvas::ClipboardScope::Root);
 		footerStatus->setText(tr("Workspace  /  Root Graph"));
 		const auto inputs = song->nodeLogicalInputs();
@@ -6370,6 +6610,7 @@ void MainWindow::updateViewMenu()
 		);
 	updateNodeEditorAction();
 	m_viewMenu->addAction(m_nodeEditorAction);
+	m_viewMenu->addAction(m_globalTriggerMonitorAction);
 
 	m_viewMenu->addSeparator();
 	

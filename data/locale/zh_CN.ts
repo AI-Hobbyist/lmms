@@ -11676,6 +11676,26 @@ Please visit http://lmms.sf.net/wiki for documentation on LMMS.</source>
         <source>Trigger Row Hide Delay</source>
         <translation>触发条目隐藏延时</translation>
     </message>
+    <message>
+        <source>Global Trigger Monitor</source>
+        <translation>全局触发监控</translation>
+    </message>
+    <message>
+        <source>Song Editor timeline</source>
+        <translation>歌曲编辑器时间线</translation>
+    </message>
+    <message>
+        <source>Pattern Editor timeline</source>
+        <translation>节拍编辑器时间线</translation>
+    </message>
+    <message>
+        <source>Global Trigger Wall</source>
+        <translation>全局触发大屏</translation>
+    </message>
+    <message>
+        <source>Song Editor · %1</source>
+        <translation>歌曲编辑器 · %1</translation>
+    </message>
 </context>
 <context>
     <name>lmms::gui::MalletsInstrumentView</name>

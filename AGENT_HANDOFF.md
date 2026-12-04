@@ -1630,3 +1630,12 @@
 - 原生 Qt Windows 定向用例 nodeWorkflowTriggerWall PASS，验证右键、三列、窗口尺寸、步进条目 BBT 及离开子图关闭。日志 build/trigger-display-build.log 与 build/trigger-display-native-test.log，截图 build/ui-baseline/node-trigger-wall.png。歌曲时间线、音符和音频滚动的实机播放验收 MANUAL/PENDING。生命周期用例 SKIPPED（用户禁止）。
 - 固定目标 D:/Program Files/LMMS 的增量包 build/packages/lmms-trigger-display-win64-incremental.exe。SHA256 181C8D23D037DA2535E46B1786CBD534736258886016681751809D0CDBE945B3。内嵌替换清单 VerifyOnly、主程序和符号哈希、固定目标通过。未执行安装。
 - 修改 include/NodePatternTriggers.h、src/gui/MainWindow.cpp、tests/ui/UiBaselineCapture.cpp 和本交接文件。工作在 dev，本节随本阶段提交，远端核对以 git ls-remote origin refs/heads/dev 为准。保留已有未跟踪的本地缓存、日志和二进制。
+
+## Global Trigger Wall 全局监控（2026-12-04）
+
+- COMPLETED。经典和节点项目共用「视图 → 全局触发监控」，节点根图按钮使用自绘 trigger_monitor.svg，节拍子图右键入口已移除。保留小屏筛选。
+- 歌曲编辑器直接乐器和采样轨进入全局监控，标注编辑器和轨名。歌曲触发节拍轨仍按节拍轨归属展示，Bar.Beat.Tick 按实际播放模式取时间线。相关实现位于 MainWindow、NodePatternTriggers、InstrumentTrack、SampleTrack。
+- Windows Release 用 buildtools/build.py --window 构建主程序、原生 UI 用例及简中、英文、日文、韩文 QM，PASS。已用 lconvert 核对四份 QM 的新文案。开发运行文件在 build/Release，测试插件 amplifier、kicker、tripleoscillator 均写入 build/Release/plugins。
+- Qt Windows 原生用例 nodeWorkflowTriggerWall PASS，验证经典菜单与图标、英文标题、歌曲来源标签和 BBT、转换节点后根图快捷入口以及子图右键入口移除。全量播放组合及设备验收 MANUAL/PENDING，生命周期用例 SKIPPED（用户禁止）。
+- build/packages/lmms-global-trigger-monitor-win64-incremental.exe 固定安装目标 D:/Program Files/LMMS。6 项负载和 PDB 哈希、VerifyOnly 通过，未安装。SHA256 AFF48FC2A8309278736B780B5762DCD29192E4EC5734F3FD093479A80FE89539。
+- 构建、测试、打包日志位于 build/global-trigger-monitor-{build,native-test,package}.log。歌曲来源截图 build/ui-baseline/node-trigger-wall.png。修改范围含上述源码、定向原生用例、SVG、四份 TS 和本交接。dev 阶段提交的远端状态以 git ls-remote origin refs/heads/dev 为准。保留现有未跟踪本地文件。

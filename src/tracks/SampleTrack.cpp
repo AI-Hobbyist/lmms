@@ -75,6 +75,9 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 					const f_cnt_t _offset, int _clip_num )
 {
 	bool played_a_note = false; // will be return variable
+	const auto* song = Engine::getSong();
+	const bool directSong = _clip_num < 0 && trackContainer() == song && song->playMode() == Song::PlayMode::Song
+		&& NodePatternTriggers::monitoring();
 
 
 	clipVector clips;
@@ -164,10 +167,14 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 			}
 			handle->setOffset( _offset );
 			// send it to the audio engine
-			if (Engine::audioEngine()->addPlayHandle(handle) && pattern_track && !st->isRecord()
+			if (Engine::audioEngine()->addPlayHandle(handle) && (pattern_track || directSong) && !st->isRecord()
 				&& st->sample().sampleSize() > 0)
 			{
-				NodePatternTriggers::record(this, _clip_num, NodePatternTriggers::Kind::Audio, _start, handle);
+				const auto tick = directSong
+					? _start.getTicks() - st->startPosition().getTicks() - st->startTimeOffset().getTicks()
+					: _start.getTicks();
+				NodePatternTriggers::record(this, _clip_num, NodePatternTriggers::Kind::Audio, tick, handle, -1,
+					directSong ? st : nullptr);
 			}
 			played_a_note = true;
 		}

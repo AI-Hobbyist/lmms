@@ -752,15 +752,22 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 	}
 
 	bool played_a_note = false;	// will be return variable
-	const bool monitorTriggers = pattern_track && NodePatternTriggers::watches(this);
-	const auto recordTrigger = [&](const PlayHandle* handle, bool step, int key) {
+	const auto* song = Engine::getSong();
+	const bool directSong = _clip_num < 0 && trackContainer() == song && song->playMode() == Song::PlayMode::Song
+		&& NodePatternTriggers::monitoring();
+	const bool monitorTriggers = (pattern_track || directSong) && NodePatternTriggers::watches(this);
+	const auto recordTrigger = [&](const PlayHandle* handle, const MidiClip* clip, bool step, int key) {
 		if (monitorTriggers)
 		{
 			const auto kind = step ? NodePatternTriggers::Kind::Step : NodePatternTriggers::Kind::Note;
-			NodePatternTriggers::record(this, _clip_num, kind, _start, handle, key);
+			const auto tick = directSong
+				? _start.getTicks() - clip->startPosition().getTicks() - clip->startTimeOffset().getTicks()
+				: _start.getTicks();
+			NodePatternTriggers::record(this, _clip_num, kind, tick, handle, key, directSong ? clip : nullptr);
 		}
 	};
-	const auto playLayers = [&](bool step, f_cnt_t frames, const Note& note, const TimePos& songOffset) {
+	const auto playLayers = [&](const MidiClip* clip, bool step, f_cnt_t frames, const Note& note,
+		const TimePos& songOffset) {
 		if (isMuted())
 		{
 			return false;
@@ -780,7 +787,7 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 				if (Engine::audioEngine()->addPlayHandle(handle))
 				{
 					layer.instrument->audioBusHandle()->markNodeEvent(2);
-					recordTrigger(handle, step, note.key());
+					recordTrigger(handle, clip, step, note.key());
 					played = true;
 				}
 			}
@@ -802,14 +809,14 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 		{
 			Note step(TimePos(DefaultTicksPerBar / 16), _start);
 			step.setType(Note::Type::Step);
-			played_a_note |= playLayers(true, 0, step, TimePos{});
+			played_a_note |= playLayers(c, true, 0, step, TimePos{});
 			if (m_instrument)
 			{
 				auto* handle = NotePlayHandleManager::acquire(this, _offset, 0, step);
 				handle->setPatternTrack(pattern_track);
 				if (Engine::audioEngine()->addPlayHandle(handle))
 				{
-					recordTrigger(handle, true, step.key());
+					recordTrigger(handle, c, true, step.key());
 					m_audioBusHandle.markNodeEvent(1);
 					m_audioBusHandle.markNodeEvent(2);
 					played_a_note = true;
@@ -878,7 +885,7 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 			const TimePos songOffset = _clip_num < 0
 				? TimePos(c->startPosition() + c->startTimeOffset()) : TimePos{};
 			const bool layerPlayed = !standalone && !layers.isEmpty()
-				&& playLayers(stepPattern, noteFrames, *currentNote, songOffset);
+				&& playLayers(c, stepPattern, noteFrames, *currentNote, songOffset);
 			played_a_note |= layerPlayed;
 			if (!playOwner)
 			{
@@ -899,7 +906,7 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 			if (Engine::audioEngine()->addPlayHandle(notePlayHandle))
 			{
 				m_audioBusHandle.markNodeEvent(2);
-				recordTrigger(notePlayHandle, stepPattern, currentNote->key());
+				recordTrigger(notePlayHandle, c, stepPattern, currentNote->key());
 			}
 			played_a_note = true;
 			++nit;

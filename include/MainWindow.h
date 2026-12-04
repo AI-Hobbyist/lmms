@@ -26,6 +26,7 @@
 #define LMMS_GUI_MAIN_WINDOW_H
 
 #include <QBasicTimer>
+#include <QPointer>
 #include <QTimer>
 #include <QList>
 #include <QMainWindow>
@@ -46,6 +47,7 @@ namespace gui
 class PluginView;
 class SubWindow;
 class ToolButton;
+class TriggerWallDialog;
 
 
 class MainWindow : public QMainWindow
@@ -162,6 +164,7 @@ public slots:
 	void togglePatternEditorWin(bool forceShow = false);
 	void toggleSongEditorWin();
 	void showNodeWorkflow();
+	void showGlobalTriggerMonitor();
 	void toggleProjectNotesWin();
 	void toggleMicrotunerWin();
 	void toggleMixerWin();
@@ -201,6 +204,8 @@ private:
 	void handleSaveResult(QString const & filename, bool songSavedSuccessfully);
 	bool guiSaveProject();
 	bool guiSaveProjectAs( const QString & filename );
+	void refreshGlobalTriggerMonitor();
+	void clearGlobalTriggerMonitor();
 
 	class MovableQMdiArea : public QMdiArea
 	{
@@ -248,6 +253,9 @@ private:
 
 	QMenu * m_viewMenu;
 	QAction* m_nodeEditorAction = nullptr;
+	QAction* m_globalTriggerMonitorAction = nullptr;
+	QPointer<TriggerWallDialog> m_globalTriggerMonitor;
+	QTimer* m_globalTriggerMonitorTimer = nullptr;
 
 	ToolButton * m_metronomeToggle;
 
