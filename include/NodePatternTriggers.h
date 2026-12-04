@@ -166,8 +166,7 @@ public:
 		{
 			auto& slot = s_active[i];
 			auto& entry = slot.trigger;
-			if (entry.pattern == pattern && entry.kind != Kind::Audio
-				&& slot.handle.load(std::memory_order_relaxed))
+			if (entry.pattern == pattern && slot.handle.load(std::memory_order_relaxed))
 			{
 				entry.playbackTick = tick;
 				entry.playbackTime = now;

@@ -409,6 +409,7 @@ private slots:
 			|| arguments.contains(QStringLiteral("nodeWorkflowRootRouteEditing"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowImportedPatternAndAutomation"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowTriggerLcd"))
+			|| arguments.contains(QStringLiteral("nodeWorkflowTriggerWall"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowDnBTriggerLcd"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowInstrumentLayers"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowAudioSignalThreshold"))
@@ -2027,6 +2028,60 @@ private slots:
 		{
 			QVERIFY(speakers->itemData(index).toString().contains('\n'));
 		}
+	}
+
+	void nodeWorkflowTriggerWall()
+	{
+		auto* window = m_gui->mainWindow();
+		auto* song = Engine::getSong();
+		song->setModified(false);
+		song->createNodeProject();
+		window->showNodeWorkflow();
+		auto* editor = window->findChild<QMdiSubWindow*>("nodeWorkflowEditor");
+		QVERIFY(editor);
+		auto* breadcrumb = editor->findChild<QLabel*>("nodeWorkflowBreadcrumb");
+		auto* lcd = editor->findChild<QScrollArea*>("nodeWorkflowTriggerLcd");
+		QVERIFY(breadcrumb && lcd);
+
+		breadcrumb->linkActivated(QStringLiteral("pattern"));
+		QTRY_VERIFY(lcd->isVisible());
+		QVERIFY(lcd->widget());
+		auto* child = lcd->widget();
+		const auto point = child->rect().center();
+		QContextMenuEvent contextMenu(QContextMenuEvent::Mouse, point, child->mapToGlobal(point));
+		QApplication::sendEvent(child, &contextMenu);
+
+		auto* dialog = window->findChild<QWidget*>("nodeWorkflowTriggerWallDialog");
+		QTRY_VERIFY(dialog && dialog->isVisible());
+		QCOMPARE(dialog->findChildren<QWidget*>("nodeWorkflowTriggerWallColumn").size(), 3);
+		QVERIFY(dialog->height() <= dialog->screen()->availableGeometry().height());
+
+		auto* patterns = Engine::patternStore();
+		auto* clip = dynamic_cast<MidiClip*>(patterns->tracks().front()->getClip(0));
+		QVERIFY(clip);
+		clip->setSteps(16);
+		clip->setStep(4, true);
+		auto* engine = Engine::audioEngine();
+		bool available = false;
+		engine->storeAudioDevice();
+		engine->setAudioDevice(new UiManualAudioDevice(available, engine), false);
+		const auto restoreAudio = qScopeGuard([song, engine] {
+			song->stop();
+			engine->restoreAudioDevice();
+		});
+		QVERIFY(available);
+		song->playPattern();
+		const auto step = TimePos::stepPosition(4);
+		song->setPlayPos(step.getTicks(), Song::PlayMode::Pattern);
+		QVERIFY(patterns->play(step, engine->framesPerPeriod(), 0, 0));
+		QTRY_VERIFY(dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview"));
+		const auto labels = dialog->findChildren<QLabel*>();
+		QVERIFY(std::any_of(labels.cbegin(), labels.cend(),
+			[](const QLabel* label) { return label->text() == QStringLiteral("1.2.000"); }));
+		capture(dialog, "node-trigger-wall");
+		breadcrumb->linkActivated(QStringLiteral("root"));
+		QVERIFY(!dialog->isVisible());
+		engine->renderNextPeriod();
 	}
 
 	void nodeWorkflowTriggerLcd()

@@ -32,12 +32,14 @@
 #include <QComboBox>
 #include <QCursor>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDomElement>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -51,6 +53,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QShortcut>
@@ -929,6 +932,466 @@ private:
 	bool m_fired = false;
 };
 
+
+struct TriggerWallItem
+{
+	NodePatternTriggers::Kind kind = NodePatternTriggers::Kind::Step;
+	QString pattern;
+	QString type;
+	QString detail;
+	QString timelinePosition;
+	QList<bool> steps;
+	int playhead = -1;
+	bool fired = false;
+	QList<QRectF> notes;
+	qreal previewPosition = 0;
+	QList<qreal> waveform;
+
+	bool matchesStructure(const TriggerWallItem& other) const
+	{
+		return kind == other.kind && pattern == other.pattern && type == other.type && detail == other.detail
+			&& steps == other.steps && notes == other.notes && waveform == other.waveform;
+	}
+};
+
+class TriggerWallPreview final : public QWidget
+{
+public:
+	TriggerWallPreview(const TriggerWallItem& item, QWidget* parent)
+		: QWidget(parent)
+		, m_kind(item.kind)
+		, m_steps(item.steps)
+		, m_notes(item.notes)
+		, m_waveform(item.waveform)
+		, m_playhead(item.playhead)
+		, m_fired(item.fired)
+		, m_previewPosition(item.previewPosition)
+	{
+		setObjectName("nodeWorkflowTriggerWallPreview");
+		setFixedHeight(28);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	}
+
+	void updateMotion(qreal previewPosition, int playhead, bool fired)
+	{
+		if (m_previewPosition == previewPosition && m_playhead == playhead && m_fired == fired) { return; }
+		m_previewPosition = previewPosition;
+		m_playhead = playhead;
+		m_fired = fired;
+		setProperty("previewPosition", previewPosition);
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent*) override
+	{
+		QPainter painter(this);
+		const QRect bounds = rect();
+		QColor background("#102017");
+		QColor border("#1e3a2b");
+		if (m_kind == NodePatternTriggers::Kind::Step)
+		{
+			background = QColor("#0d1d18");
+			border = QColor("#1c3d31");
+		}
+		else if (m_kind == NodePatternTriggers::Kind::Audio)
+		{
+			background = QColor("#1c150c");
+			border = QColor("#3f2c15");
+		}
+		painter.fillRect(bounds, background);
+		painter.setPen(border);
+		painter.drawRect(bounds.adjusted(0, 0, -1, -1));
+
+		const QRect viewport = bounds.adjusted(1, 1, -1, -1);
+		painter.setClipRect(viewport);
+
+		const int center = viewport.center().x();
+		const qreal pos = std::clamp(m_previewPosition, qreal(0), qreal(1));
+
+		if (m_kind == NodePatternTriggers::Kind::Step)
+		{
+			constexpr int StepPitch = 12;
+			constexpr int CellWidth = 9;
+			const qreal totalWidth = static_cast<qreal>(m_steps.size()) * StepPitch;
+			const qreal origin = center - pos * totalWidth;
+			const int cellTop = viewport.top() + 7;
+			const int cellHeight = std::max(8, viewport.height() - 12);
+			for (qsizetype i = 0; i < m_steps.size(); ++i)
+			{
+				const int x = static_cast<int>(std::lround(origin + i * StepPitch));
+				if (x + CellWidth < viewport.left() || x > viewport.right()) { continue; }
+				const bool active = m_steps.at(i);
+				const bool selected = static_cast<int>(i) == m_playhead;
+				painter.setPen(selected ? QColor("#E9D88A") : QColor("#2b5241"));
+				painter.setBrush(active || (selected && m_fired) ? QColor("#2ee59d") : QColor("#18352a"));
+				painter.drawRoundedRect(QRect(x, cellTop, CellWidth, cellHeight), 1, 1);
+			}
+		}
+		else if (m_kind == NodePatternTriggers::Kind::Note)
+		{
+			QPen notePen(QColor("#79CC91"));
+			notePen.setCosmetic(true);
+			notePen.setWidthF(2.0);
+			painter.setPen(notePen);
+			const qreal scale = std::max<qreal>(1.0, viewport.width() - 4);
+			const qreal origin = center - pos * scale;
+			for (const auto& note : m_notes)
+			{
+				const qreal y = viewport.top() + 4 + note.center().y() * (viewport.height() - 8);
+				const qreal x1 = origin + note.left() * scale;
+				const qreal x2 = std::max(x1 + 2.0, origin + note.right() * scale);
+				if (x2 < viewport.left() || x1 > viewport.right()) { continue; }
+				painter.drawLine(QPointF(x1, y), QPointF(x2, y));
+			}
+		}
+		else
+		{
+			const qreal scale = std::max<qreal>(1.0, viewport.width() - 4);
+			const qreal origin = center - pos * scale;
+			const qreal midY = viewport.center().y();
+			const qreal maxHalfHeight = std::max<qreal>(2.0, (viewport.height() - 6) * 0.5);
+			const qsizetype count = m_waveform.size();
+			if (count > 0)
+			{
+				QPen wavePen(QColor("#f59e0b"));
+				wavePen.setCosmetic(true);
+				painter.setPen(wavePen);
+				for (qsizetype i = 0; i < count; ++i)
+				{
+					const qreal x = origin + ((static_cast<qreal>(i) + 0.5) / count) * scale;
+					if (x < viewport.left() || x > viewport.right()) { continue; }
+					const qreal peak = std::clamp(m_waveform.at(i), qreal(0), qreal(1));
+					const qreal halfH = std::max<qreal>(1.0, peak * maxHalfHeight);
+					painter.drawLine(QPointF(x, midY - halfH), QPointF(x, midY + halfH));
+				}
+			}
+		}
+
+		painter.setPen(QColor("#E9D88A"));
+		painter.drawLine(center, viewport.top() + 2, center, viewport.bottom() - 2);
+		painter.setPen(Qt::NoPen);
+		painter.setBrush(QColor("#E9D88A"));
+		painter.drawPolygon(QPolygon{QPoint(center - 3, viewport.top() + 1), QPoint(center + 3, viewport.top() + 1),
+			QPoint(center, viewport.top() + 5)});
+	}
+
+private:
+	NodePatternTriggers::Kind m_kind;
+	QList<bool> m_steps;
+	QList<QRectF> m_notes;
+	QList<qreal> m_waveform;
+	int m_playhead = -1;
+	bool m_fired = false;
+	qreal m_previewPosition = 0;
+};
+
+class TriggerWallCard final : public QFrame
+{
+public:
+	TriggerWallCard(const TriggerWallItem& item, const QFont& monoFont, QWidget* parent)
+		: QFrame(parent)
+	{
+		setObjectName("nodeWorkflowTriggerWallCard");
+		setFixedHeight(74);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+
+		QString cardBg = "#11251e";
+		QString accent = "#2ee59d";
+		QString badgeText = QStringLiteral("STEP");
+		if (item.kind == NodePatternTriggers::Kind::Note)
+		{
+			cardBg = "#102130";
+			accent = "#38bdf8";
+			badgeText = QStringLiteral("NOTE");
+		}
+		else if (item.kind == NodePatternTriggers::Kind::Audio)
+		{
+			cardBg = "#261d10";
+			accent = "#f59e0b";
+			badgeText = QStringLiteral("AUDIO");
+		}
+
+		setStyleSheet(QStringLiteral(
+			"QFrame#nodeWorkflowTriggerWallCard { background: %1; border: 1px solid %2; border-radius: 4px; }")
+				.arg(cardBg, accent));
+
+		auto* layout = new QVBoxLayout(this);
+		layout->setContentsMargins(6, 5, 6, 5);
+		layout->setSpacing(3);
+
+		auto* topRow = new QHBoxLayout;
+		topRow->setContentsMargins(0, 0, 0, 0);
+		topRow->setSpacing(6);
+
+		auto* badge = new QLabel(badgeText, this);
+		badge->setAlignment(Qt::AlignCenter);
+		badge->setFixedSize(42, 16);
+		badge->setStyleSheet(QStringLiteral("background: #0b1015; color: %1; border: 1px solid %1; border-radius: 3px; "
+											"font-size: 9px; font-weight: 700;")
+				.arg(accent));
+		topRow->addWidget(badge);
+
+		auto* title = new QLabel(item.pattern, this);
+		title->setTextFormat(Qt::PlainText);
+		title->setStyleSheet(QStringLiteral(
+			"color: #e6edf3; font-size: 11px; font-weight: 600; background: transparent; border: none;"));
+		title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+		topRow->addWidget(title, 1);
+
+		m_bbtLabel = new QLabel(item.timelinePosition, this);
+		m_bbtLabel->setFont(monoFont);
+		m_bbtLabel->setTextFormat(Qt::PlainText);
+		m_bbtLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;").arg(accent));
+		topRow->addWidget(m_bbtLabel);
+		layout->addLayout(topRow);
+
+		const QString metaText = !item.detail.isEmpty()
+			? item.detail
+			: (item.kind == NodePatternTriggers::Kind::Step && !item.steps.isEmpty()
+					  ? QStringLiteral("Steps %1").arg(item.steps.size())
+					  : item.type);
+		auto* meta = new QLabel(metaText, this);
+		meta->setTextFormat(Qt::PlainText);
+		meta->setStyleSheet(QStringLiteral("color: #8ba3b8; font-size: 9px; background: transparent; border: none;"));
+		meta->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+		layout->addWidget(meta);
+
+		m_preview = new TriggerWallPreview(item, this);
+		layout->addWidget(m_preview);
+	}
+
+	void updateDynamic(const TriggerWallItem& item)
+	{
+		if (m_bbtLabel->text() != item.timelinePosition) { m_bbtLabel->setText(item.timelinePosition); }
+		m_preview->updateMotion(item.previewPosition, item.playhead, item.fired);
+	}
+
+private:
+	QLabel* m_bbtLabel = nullptr;
+	TriggerWallPreview* m_preview = nullptr;
+};
+
+class TriggerWallDialog final : public QDialog
+{
+public:
+	TriggerWallDialog(const QFont& monoFont, QWidget* parent)
+		: QDialog(parent, Qt::Window)
+		, m_monoFont(monoFont)
+	{
+		setObjectName("nodeWorkflowTriggerWallDialog");
+		setWindowTitle(tr("Beat Trigger Wall"));
+		setModal(false);
+		setStyleSheet(
+			QStringLiteral("QDialog#nodeWorkflowTriggerWallDialog { background: #1b1f26; }"
+						   "QFrame#nodeWorkflowTriggerWallBezel { background: #0b1015; border: 1px solid #22303d; border-radius: 6px; }"
+						   "QFrame#nodeWorkflowTriggerWallColumn { background: #0f161d; border: 1px solid #1e2c3a; border-radius: 5px; }"
+						   "QFrame#nodeWorkflowTriggerWallColHeader { background: #141e28; border: 1px solid #223242; border-radius: 4px; }"
+						   "QScrollArea#nodeWorkflowTriggerWallScroll { background: transparent; border: none; }"
+						   "QScrollArea#nodeWorkflowTriggerWallScroll QScrollBar:vertical { background: #0f161d; width: 8px; margin: 0; }"
+						   "QScrollArea#nodeWorkflowTriggerWallScroll QScrollBar::handle:vertical { background: #2c3e50; border-radius: 3px; min-height: 20px; }"
+						   "QScrollArea#nodeWorkflowTriggerWallScroll QScrollBar::add-line:vertical,"
+						   "QScrollArea#nodeWorkflowTriggerWallScroll QScrollBar::sub-line:vertical { height: 0; }"));
+
+		auto* rootLayout = new QVBoxLayout(this);
+		rootLayout->setContentsMargins(0, 0, 0, 12);
+		rootLayout->setSpacing(10);
+
+		auto* header = new QFrame(this);
+		header->setFixedHeight(44);
+		header->setStyleSheet(QStringLiteral("background: #242a33; border-bottom: 1px solid #343c49;"));
+		auto* headerLayout = new QHBoxLayout(header);
+		headerLayout->setContentsMargins(16, 6, 16, 6);
+		headerLayout->setSpacing(12);
+
+		auto* titleLabel = new QLabel(tr("Beat Trigger Wall"), header);
+		titleLabel->setStyleSheet(QStringLiteral(
+			"color: #e6edf3; font-size: 14px; font-weight: 700; background: transparent; border: none;"));
+		headerLayout->addWidget(titleLabel);
+
+		m_timelineLabel = new QLabel(header);
+		m_timelineLabel->setStyleSheet(
+			QStringLiteral("background: #1d352b; color: #6ee7b7; border: 1px solid #2ee59d; border-radius: 4px; "
+						   "padding: 3px 8px; font-size: 12px; font-weight: 600;"));
+		headerLayout->addWidget(m_timelineLabel);
+		headerLayout->addStretch();
+
+		m_playheadLabel = new QLabel(header);
+		m_playheadLabel->setFont(m_monoFont);
+		m_playheadLabel->setStyleSheet(
+			QStringLiteral("background: #0d1318; color: #2ee59d; border: 1px solid #253545; border-radius: 4px; "
+						   "padding: 4px 10px; font-weight: 700;"));
+		headerLayout->addWidget(m_playheadLabel);
+		rootLayout->addWidget(header);
+
+		auto* bezelWrap = new QHBoxLayout;
+		bezelWrap->setContentsMargins(14, 0, 14, 0);
+		auto* bezel = new QFrame(this);
+		bezel->setObjectName("nodeWorkflowTriggerWallBezel");
+		auto* bezelLayout = new QHBoxLayout(bezel);
+		bezelLayout->setContentsMargins(10, 10, 10, 10);
+		bezelLayout->setSpacing(10);
+
+		m_columns[0] = createColumn(tr("Step"), QStringLiteral("#2ee59d"), bezel);
+		m_columns[1] = createColumn(tr("Note"), QStringLiteral("#38bdf8"), bezel);
+		m_columns[2] = createColumn(tr("Audio"), QStringLiteral("#f59e0b"), bezel);
+		for (const auto& col : m_columns)
+		{
+			bezelLayout->addWidget(col.frame, 1);
+		}
+		bezelWrap->addWidget(bezel, 1);
+		rootLayout->addLayout(bezelWrap, 1);
+
+		const QScreen* screen = parent ? parent->screen() : QGuiApplication::primaryScreen();
+		const QRect avail = screen ? screen->availableGeometry() : QRect(0, 0, 1280, 720);
+		constexpr int RowPitch = 82;
+		constexpr int ChromeHeight = 148;
+		const int usableHeight = std::max(1, avail.height() - 80);
+		const int visibleRows = std::max(1, (usableHeight - ChromeHeight) / RowPitch);
+		const int dialogWidth = std::min(960, std::max(1, avail.width() - 60));
+		const int dialogHeight = std::min(ChromeHeight + visibleRows * RowPitch, usableHeight);
+		resize(dialogWidth, dialogHeight);
+	}
+
+	void updateRows(const QList<TriggerWallItem>& rows, const QString& timelineName, const QString& bbtText, int bpm)
+	{
+		if (m_timelineLabel->text() != timelineName) { m_timelineLabel->setText(timelineName); }
+		const QString readout = QStringLiteral("BBT %1  ·  %2 BPM").arg(bbtText).arg(bpm);
+		if (m_playheadLabel->text() != readout) { m_playheadLabel->setText(readout); }
+
+		QList<TriggerWallItem> grouped[3];
+		for (const auto& item : rows)
+		{
+			const int idx = item.kind == NodePatternTriggers::Kind::Step ? 0
+				: item.kind == NodePatternTriggers::Kind::Note			 ? 1
+																		 : 2;
+			grouped[idx].append(item);
+		}
+
+		for (int c = 0; c < 3; ++c)
+		{
+			updateColumn(m_columns[c], grouped[c]);
+		}
+	}
+
+	void clear()
+	{
+		for (auto& col : m_columns)
+		{
+			col.items.clear();
+			col.cards.clear();
+			delete col.scroll->takeWidget();
+			col.countLabel->setText(QStringLiteral("0"));
+		}
+	}
+
+private:
+	struct ColumnState
+	{
+		QFrame* frame = nullptr;
+		QLabel* countLabel = nullptr;
+		QScrollArea* scroll = nullptr;
+		QList<TriggerWallItem> items;
+		QList<TriggerWallCard*> cards;
+	};
+
+	ColumnState createColumn(const QString& title, const QString& accent, QWidget* parent)
+	{
+		ColumnState col;
+		col.frame = new QFrame(parent);
+		col.frame->setObjectName("nodeWorkflowTriggerWallColumn");
+		auto* colLayout = new QVBoxLayout(col.frame);
+		colLayout->setContentsMargins(0, 0, 0, 0);
+		colLayout->setSpacing(0);
+
+		auto* header = new QFrame(col.frame);
+		header->setObjectName("nodeWorkflowTriggerWallColHeader");
+		header->setFixedHeight(30);
+		auto* headerLayout = new QHBoxLayout(header);
+		headerLayout->setContentsMargins(10, 0, 10, 0);
+		headerLayout->setSpacing(6);
+
+		auto* dot = new QLabel(header);
+		dot->setFixedSize(8, 8);
+		dot->setStyleSheet(QStringLiteral("background: %1; border-radius: 4px; border: none;").arg(accent));
+		headerLayout->addWidget(dot);
+
+		auto* titleLabel = new QLabel(title, header);
+		titleLabel->setStyleSheet(QStringLiteral(
+			"color: #e6edf3; font-size: 12px; font-weight: 700; background: transparent; border: none;"));
+		headerLayout->addWidget(titleLabel);
+		headerLayout->addStretch();
+
+		col.countLabel = new QLabel(QStringLiteral("0"), header);
+		col.countLabel->setFont(m_monoFont);
+		col.countLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;").arg(accent));
+		headerLayout->addWidget(col.countLabel);
+		colLayout->addWidget(header);
+
+		col.scroll = new QScrollArea(col.frame);
+		col.scroll->setObjectName("nodeWorkflowTriggerWallScroll");
+		col.scroll->setWidgetResizable(true);
+		col.scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		col.scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+		colLayout->addWidget(col.scroll, 1);
+
+		return col;
+	}
+
+	void updateColumn(ColumnState& col, const QList<TriggerWallItem>& nextItems)
+	{
+		col.countLabel->setText(QString::number(nextItems.size()));
+		bool sameStructure = col.items.size() == nextItems.size() && col.cards.size() == nextItems.size()
+			&& col.scroll->widget() != nullptr;
+		if (sameStructure)
+		{
+			for (qsizetype i = 0; i < nextItems.size(); ++i)
+			{
+				if (!col.items.at(i).matchesStructure(nextItems.at(i)))
+				{
+					sameStructure = false;
+					break;
+				}
+			}
+		}
+
+		if (sameStructure)
+		{
+			for (qsizetype i = 0; i < nextItems.size(); ++i)
+			{
+				col.cards.at(i)->updateDynamic(nextItems.at(i));
+			}
+			col.items = nextItems;
+			return;
+		}
+
+		const int savedScroll = col.scroll->verticalScrollBar()->value();
+		auto* container = new QWidget;
+		container->setStyleSheet(QStringLiteral("background: transparent;"));
+		auto* listLayout = new QVBoxLayout(container);
+		listLayout->setContentsMargins(8, 8, 8, 8);
+		listLayout->setSpacing(8);
+
+		col.cards.clear();
+		col.cards.reserve(nextItems.size());
+		for (const auto& item : nextItems)
+		{
+			auto* card = new TriggerWallCard(item, m_monoFont, container);
+			listLayout->addWidget(card);
+			col.cards.append(card);
+		}
+		listLayout->addStretch();
+		col.scroll->setWidget(container);
+		col.scroll->verticalScrollBar()->setValue(savedScroll);
+		col.items = nextItems;
+	}
+
+	QFont m_monoFont;
+	QLabel* m_timelineLabel = nullptr;
+	QLabel* m_playheadLabel = nullptr;
+	ColumnState m_columns[3];
+};
+
 } // namespace
 
 static AudioBusHandle* nodeWorkflowAudioBus(Track& track)
@@ -1302,6 +1765,10 @@ void MainWindow::showNodeWorkflow()
 		bool fired = false;
 		QList<QRectF> notes;
 		qreal notePosition = -1;
+		TriggerKind kind = TriggerKind::Step;
+		QString timelinePosition;
+		qreal previewPosition = 0;
+		QList<qreal> waveform;
 
 		bool operator==(const DisplayRow& other) const
 		{
@@ -1310,7 +1777,14 @@ void MainWindow::showNodeWorkflow()
 		}
 	};
 	auto displayedTriggers = std::make_shared<QList<DisplayRow>>();
-	const auto clearTriggers = [triggerLcd, triggerTimer, triggerTrack, triggerAll, displayedTriggers, globalTriggerTitle] {
+	auto triggerWall = std::make_shared<QPointer<TriggerWallDialog>>();
+	const auto clearTriggers
+		= [triggerLcd, triggerTimer, triggerTrack, triggerAll, displayedTriggers, globalTriggerTitle, triggerWall] {
+			  if (*triggerWall)
+			  {
+				  (*triggerWall)->clear();
+				  (*triggerWall)->hide();
+			  }
 		if (triggerTimer->isActive())
 		{
 			NodePatternTriggers::watch(nullptr);
@@ -1349,7 +1823,8 @@ void MainWindow::showNodeWorkflow()
 	}
 	triggerFont.setPixelSize(12);
 	const auto refreshTriggers = [this, song, triggerTrack, triggerAll, triggerKind, triggerLcd,
-		triggerFont, displayedTriggers, clearTriggers] {
+		triggerFont,
+									 displayedTriggers, clearTriggers, triggerWall] {
 		if (!*triggerTrack && !*triggerAll)
 		{
 			clearTriggers();
@@ -1363,6 +1838,13 @@ void MainWindow::showNodeWorkflow()
 		std::stable_sort(events.begin(), events.end(), [](const auto& left, const auto& right) {
 			return std::tie(left.pattern, left.kind) < std::tie(right.pattern, right.kind);
 		});
+		const auto mode = song->playMode() == Song::PlayMode::Song ? Song::PlayMode::Song : Song::PlayMode::Pattern;
+		const auto position = song->getPlayPos(mode);
+		const auto& meter = song->getTimeSigModel();
+		const auto timelinePosition = QStringLiteral("%1.%2.%3")
+										  .arg(position.getBar() + 1)
+										  .arg(position.getBeatWithinBar(meter) + 1)
+										  .arg(position.getTickWithinBeat(meter), 3, 10, QLatin1Char('0'));
 		QList<DisplayRow> rows;
 		for (const auto& event : events)
 		{
@@ -1374,6 +1856,10 @@ void MainWindow::showNodeWorkflow()
 				continue;
 			}
 			auto* track = *member;
+			auto* clip = track->getClip(event.pattern);
+			if (!clip) { continue; }
+			const auto clipTick = event.playbackTick.value_or(event.tick);
+			const auto clipLength = std::max(1, clip->length().getTicks());
 			const auto patternLabel = *triggerAll ? pattern->name() + QStringLiteral(" · ") + track->name()
 				: pattern->name();
 			QString type;
@@ -1393,8 +1879,12 @@ void MainWindow::showNodeWorkflow()
 					{
 						steps.append(clip->noteAtStep(step) != nullptr);
 					}
-					rows.append({patternLabel, tr("Step"), {}, std::move(steps),
-						NodePatternTriggers::stepIndex(event.tick), event.notes.test(0)});
+					DisplayRow row{patternLabel, tr("Step"), {}, std::move(steps),
+					NodePatternTriggers::stepIndex(event.tick), event.notes.test(0)};
+				row.timelinePosition = timelinePosition;
+				const auto stepLength = TimePos::stepPosition(clip->steps()).getTicks();
+				row.previewPosition = std::clamp(qreal(clipTick) / std::max(1, stepLength), 0.0, 1.0);
+				rows.append(std::move(row));
 					continue;
 				}
 				case TriggerKind::Note:
@@ -1428,6 +1918,9 @@ void MainWindow::showNodeWorkflow()
 				}
 			}
 			DisplayRow row{patternLabel, type, values.join(QStringLiteral(" / "))};
+			row.kind = event.kind;
+			row.timelinePosition = timelinePosition;
+			row.previewPosition = std::clamp(qreal(clipTick) / clipLength, 0.0, 1.0);
 			if (event.kind == TriggerKind::Note)
 			{
 				const auto* clip = dynamic_cast<const MidiClip*>(track->getClip(event.pattern));
@@ -1445,8 +1938,58 @@ void MainWindow::showNodeWorkflow()
 					}
 				}
 			}
+			else if (auto* sampleClip = dynamic_cast<SampleClip*>(clip);
+				sampleClip && *triggerWall && (*triggerWall)->isVisible())
+			{
+				const auto& sample = sampleClip->sample();
+				const auto buffer = sample.buffer();
+				const auto frames = buffer->size();
+				const auto bins = std::min<std::size_t>(64, frames);
+				const bool reversed = sample.reversed();
+				row.waveform.reserve(bins);
+				for (std::size_t bin = 0; bin < bins; ++bin)
+				{
+					const auto begin = bin * frames / bins;
+					const auto end = (bin + 1) * frames / bins;
+					const auto stride = std::max<std::size_t>(1, (end - begin) / 16);
+					qreal peak = 0;
+					for (auto frame = begin; frame < end; frame += stride)
+					{
+						const auto& value = buffer->data()[reversed ? frames - 1 - frame : frame];
+						peak = std::max({peak, qreal(std::abs(value[0])), qreal(std::abs(value[1]))});
+					}
+					row.waveform.append(std::min(peak, qreal(1)));
+				}
+				const auto length = std::max(1, sampleClip->sampleLength().getTicks());
+				row.previewPosition = std::clamp(qreal(clipTick) / length, 0.0, 1.0);
+			}
 			rows.append(std::move(row));
 		}
+		const auto syncTriggerWall = [&](const QList<DisplayRow>& wallRows) {
+			if (!*triggerWall || !(*triggerWall)->isVisible()) { return; }
+			QList<TriggerWallItem> items;
+			items.reserve(wallRows.size());
+			for (const auto& r : wallRows)
+			{
+				TriggerWallItem item;
+				item.kind = r.kind;
+				item.pattern = r.pattern;
+				item.type = r.type;
+				item.detail = r.detail;
+				item.timelinePosition = r.timelinePosition;
+				item.steps = r.steps;
+				item.playhead = r.playhead;
+				item.fired = r.fired;
+				item.notes = r.notes;
+				item.previewPosition
+					= r.kind == TriggerKind::Note && r.notePosition >= 0 ? r.notePosition : r.previewPosition;
+				item.waveform = r.waveform;
+				items.append(std::move(item));
+			}
+			const QString timelineName
+				= mode == Song::PlayMode::Song ? tr("Song Editor timeline") : tr("Pattern Editor timeline");
+			(*triggerWall)->updateRows(items, timelineName, timelinePosition, song->getTempo());
+		};
 		if (rows == *displayedTriggers && triggerLcd->widget())
 		{
 			const auto strips = triggerLcd->widget()->findChildren<QWidget*>("nodeWorkflowTriggerStepStrip");
@@ -1464,6 +2007,7 @@ void MainWindow::showNodeWorkflow()
 					static_cast<TriggerNoteStrip*>(previews.at(noteIndex++))->movePlayhead(row.notePosition);
 				}
 			}
+			syncTriggerWall(rows);
 			return;
 		}
 		const int scrollPosition = triggerLcd->verticalScrollBar()->value();
@@ -1514,8 +2058,19 @@ void MainWindow::showNodeWorkflow()
 		rowsLayout->addStretch();
 		triggerLcd->setWidget(list);
 		triggerLcd->verticalScrollBar()->setValue(scrollPosition);
+		syncTriggerWall(rows);
 		*displayedTriggers = std::move(rows);
 	};
+	triggerLcd->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(triggerLcd, &QWidget::customContextMenuRequested, triggerLcd,
+		[triggerTrack, triggerAll, triggerWall, triggerFont, refreshTriggers, triggerLcd](const QPoint&) {
+			if (!*triggerAll && !*triggerTrack) { return; }
+			if (!*triggerWall) { *triggerWall = new TriggerWallDialog(triggerFont, triggerLcd); }
+			(*triggerWall)->show();
+			(*triggerWall)->raise();
+			(*triggerWall)->activateWindow();
+			refreshTriggers();
+		});
 	connect(triggerTimer, &QTimer::timeout, triggerLcd, refreshTriggers);
 	connect(song, &Song::playbackStateChanged, triggerLcd, [song, triggerTrack, triggerAll, refreshTriggers] {
 		if ((*triggerTrack || *triggerAll) && song->isStopped())

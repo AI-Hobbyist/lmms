@@ -1614,3 +1614,19 @@
 - 主窗口接受关闭后排队退出 Qt 事件循环。VST2 桥析构改为先取消在途等待并回收监督器所管的沙盒 Job。取样时未见残留进程，无法确认用户观察到的是退出等待还是独立进程。Windows Release 编译通过，生命周期测试 SKIPPED（用户禁止），实机关闭后进程回收 MANUAL/PENDING。
 - 固定 D:/Program Files/LMMS 的 build/packages/lmms-vsti-ports-exit-fix-win64.exe，通过 15 项替换文件、2 项退役路径和五组 Release EXE/PDB 的校验。主程序符号位于 symbols/LMMS/，VST 符号位于 symbols/VST/。SHA256 677180893EDE46708CFDD3909E3A05C09790C147798FBA7747F44FAF7CF800C8。正式目录未写入。
 - dev 工作区保留合包与退出改动，未提交推送。日志 build/vst-exit-vsti-ports-build.log 和 build/vst-exit-vsti-ports-package.log。若实机仍有残留，核对残留 EXE 名称、PID 和父进程。
+
+## 节拍触发大屏 Penpot 原型（2026-12-04）
+
+- COMPLETED。agy 使用首选模型显示名 Gemini 4 Neon (Low) 创建 LMMS 的独立页面「节拍触发大屏」，页面 ID fc7de8b2-d643-8045-8009-0b865445dc95。
+- agy 返回超时。随后通过 Penpot MCP 验证了两张可编辑画板及其位置文本。歌曲编辑器画板为 3 列 × 4 行，节拍编辑器画板为 3 列 × 8 行，每项均有 Bar.Beat.Tick。
+- 已核对全局 AGENTS.md 的 agy 模型顺序。仓库改动限本交接记录，未提交或推送。未执行构建或测试。下一步为原型视觉验收，LMMS 实现尚未开始。
+- 音符列修订 COMPLETED。agy 参照 LMMS 小屏更新两张 Penpot 画板的 12 个音符条目，显示当前发声音名、钢琴卷帘音符序列和播放头，保留 Bar.Beat.Tick。通过 Penpot MCP 核对两张画板的播放头图层。未编译，等待视觉验收。
+- 居中滚动及统一版式 COMPLETED。agy 更新 Penpot 两张主画板的步进、音符和音频卡片，并补充音符左移对照板。第二次调用最终输出超时，之后直接通过 Penpot MCP 验证主画板 36 个预览均有居中播放头和对应 BBT，对照板有两个居中播放头。未编译，视觉验收待确认。
+
+## 节拍触发大屏 Windows 实现（2026-12-04）
+
+- COMPLETED。节拍总览和轨道子图的 LCD 支持右键打开大屏。步进、音符、音频卡片统一布局，预览居中播放线、内容横移，可见行数随屏幕高度改变，位置取实际 Song / Pattern 时间线。
+- Windows Release 使用 buildtools/build.py --window 构建 lmms 和 UiBaselineCapture，PASS。开发主程序为 build/Release/lmms.exe，amplifier、kicker、tripleoscillator 已确认写入同目录的 plugins。
+- 原生 Qt Windows 定向用例 nodeWorkflowTriggerWall PASS，验证右键、三列、窗口尺寸、步进条目 BBT 及离开子图关闭。日志 build/trigger-display-build.log 与 build/trigger-display-native-test.log，截图 build/ui-baseline/node-trigger-wall.png。歌曲时间线、音符和音频滚动的实机播放验收 MANUAL/PENDING。生命周期用例 SKIPPED（用户禁止）。
+- 固定目标 D:/Program Files/LMMS 的增量包 build/packages/lmms-trigger-display-win64-incremental.exe。SHA256 181C8D23D037DA2535E46B1786CBD534736258886016681751809D0CDBE945B3。内嵌替换清单 VerifyOnly、主程序和符号哈希、固定目标通过。未执行安装。
+- 修改 include/NodePatternTriggers.h、src/gui/MainWindow.cpp、tests/ui/UiBaselineCapture.cpp 和本交接文件。工作在 dev，本节随本阶段提交，远端核对以 git ls-remote origin refs/heads/dev 为准。保留已有未跟踪的本地缓存、日志和二进制。
