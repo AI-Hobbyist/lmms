@@ -35,9 +35,24 @@
 #include "Engine.h"
 #include "MixHelpers.h"
 #include "NodeAudioSilenceThreshold.h"
+#include "NodePatternTriggers.h"
+#include "TriggerWallSilence.h"
 
 namespace lmms
 {
+
+// Keep post-effect monitor state in the existing allocation. Native plugins
+// rely on the layout of tracks that embed AudioBusHandle.
+class AudioBusHandle::Effects final : public EffectChain
+{
+public:
+	Effects()
+		: EffectChain(nullptr)
+	{
+	}
+
+	std::atomic<std::int64_t> triggerWallLastAudibleMs{0};
+};
 
 AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 	FloatModel* volumeModel, FloatModel* panningModel,
@@ -47,7 +62,8 @@ AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 	m_extOutputEnabled(false),
 	m_nextMixerChannel(0),
 	m_name(name),
-	m_effects(hasEffectChain ? new EffectChain(nullptr) : nullptr),
+	m_effects(hasEffectChain ? new Effects : nullptr)
+	,
 	m_volumeModel(volumeModel),
 	m_panningModel(panningModel),
 	m_mutedModel(mutedModel)
@@ -65,6 +81,12 @@ AudioBusHandle::~AudioBusHandle()
 {
 	setExtOutputEnabled(false);
 	Engine::audioEngine()->removeAudioBusHandle(this);
+}
+
+std::int64_t AudioBusHandle::triggerWallLastAudibleMs() const
+{
+	return m_effects ? static_cast<const Effects&>(*m_effects).triggerWallLastAudibleMs.load(std::memory_order_relaxed)
+					 : 0;
 }
 
 
@@ -309,18 +331,29 @@ void AudioBusHandle::doProcessing()
 	// handle effects
 	const bool anyOutputAfterEffects = processEffects();
 	const bool hasOutput = anyOutputAfterEffects || m_bufferUsage;
-	if (monitorSignal)
+	const float wallThreshold = m_effects && NodePatternTriggers::monitoring() ? TriggerWallSilence::amplitude() : 0.0f;
+	unsigned mask = 0;
+	bool wallAudible = false;
+	if (hasOutput && (monitorSignal || wallThreshold > 0.0f))
 	{
-		unsigned mask = 0;
-		if (hasOutput)
+		m_buffer.updateAllSilenceFlags();
+		const auto nodeThreshold = nodeAudioSilenceAmplitude.load(std::memory_order_relaxed);
+		const auto channels = wallThreshold > 0.0f ? m_buffer.totalChannels() : ch_cnt_t{2};
+		for (ch_cnt_t channel = 0; channel < channels; ++channel)
 		{
-			m_buffer.updateAllSilenceFlags();
-			const auto threshold = nodeAudioSilenceAmplitude.load(std::memory_order_relaxed);
-			const unsigned left = m_buffer.absPeakValue(0) >= threshold ? 1 : 0;
-			const unsigned right = m_buffer.absPeakValue(1) >= threshold ? 2 : 0;
-			mask = left | right;
+			const float peak = m_buffer.absPeakValue(channel);
+			if (monitorSignal && channel < 2 && peak >= nodeThreshold) { mask |= 1u << channel; }
+			wallAudible |= wallThreshold > 0.0f && peak >= wallThreshold;
+			if (!monitorSignal && wallAudible) { break; }
 		}
+	}
+	if (monitorSignal) {
 		m_nodeSignalActivity.updateAudio(mask);
+	}
+	if (wallAudible)
+	{
+		static_cast<Effects&>(*m_effects)
+			.triggerWallLastAudibleMs.store(TriggerWallSilence::nowMs(), std::memory_order_relaxed);
 	}
 	if (hasOutput)
 	{

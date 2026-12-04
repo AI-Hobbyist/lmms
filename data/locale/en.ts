@@ -11630,6 +11630,38 @@ Please visit http://lmms.sf.net/wiki for documentation on LMMS.</source>
         <translation>Global Trigger Wall</translation>
     </message>
     <message>
+        <source>Hide quiet triggers</source>
+        <translation>Hide quiet triggers</translation>
+    </message>
+    <message>
+        <source>Hide triggers whose audio output stays below the silence threshold for the configured duration.</source>
+        <translation>Hide triggers whose audio output stays below the silence threshold for the configured duration.</translation>
+    </message>
+    <message>
+        <source>Threshold</source>
+        <translation>Threshold</translation>
+    </message>
+    <message>
+        <source>Silence threshold (dBFS)</source>
+        <translation>Silence threshold (dBFS)</translation>
+    </message>
+    <message>
+        <source>Audio level in dBFS below which a trigger is considered quiet.</source>
+        <translation>Audio level in dBFS below which a trigger is considered quiet.</translation>
+    </message>
+    <message>
+        <source>Quiet time</source>
+        <translation>Quiet time</translation>
+    </message>
+    <message>
+        <source>Continuous quiet time (ms)</source>
+        <translation>Continuous quiet time (ms)</translation>
+    </message>
+    <message>
+        <source>Continuous time in milliseconds a trigger must stay below the threshold before hiding.</source>
+        <translation>Continuous time in milliseconds a trigger must stay below the threshold before hiding.</translation>
+    </message>
+    <message>
         <source>Global Trigger Monitor</source>
         <translation>Global Trigger Monitor</translation>
     </message>

@@ -27,6 +27,7 @@
 #define LMMS_AUDIO_BUS_HANDLE_H
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -75,6 +76,7 @@ public:
 	// (-1 = none  0 = master)
 	mix_ch_t nextMixerChannel() const { return m_nextMixerChannel; }
 	bool nodeSignalActive(unsigned side) const { return m_nodeSignalActivity.active(side); }
+	std::int64_t triggerWallLastAudibleMs() const;
 	void markNodeEvent(unsigned mask)
 	{
 		if (NodeSignalActivity::monitoring())
@@ -133,6 +135,7 @@ private:
 
 	QString m_name;
 
+	class Effects;
 	std::unique_ptr<EffectChain> m_effects;
 
 	PlayHandleList m_playHandles;

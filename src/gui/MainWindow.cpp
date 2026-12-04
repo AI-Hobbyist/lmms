@@ -68,6 +68,7 @@
 #include <QWidgetAction>
 
 #include <algorithm>
+#include <map>
 #include <tuple>
 #include <utility>
 #include <memory>
@@ -98,6 +99,7 @@
 #include "MidiClipView.h"
 #include "NodeWorkflowCanvas.h"
 #include "NodePatternTriggers.h"
+#include "TriggerWallSilence.h"
 #include "NodeAudioSilenceThreshold.h"
 #include "GuiApplication.h"
 #include "ImportFilter.h"
@@ -1233,6 +1235,14 @@ public:
 		setModal(false);
 		setStyleSheet(
 			QStringLiteral("QDialog#nodeWorkflowTriggerWallDialog { background: #1b1f26; }"
+						   "QFrame#nodeWorkflowTriggerWallControls { background: #1f252e; border-bottom: 1px solid #2d3643; }"
+			"QFrame#nodeWorkflowTriggerWallControls QCheckBox { color: #e6edf3; font-size: 12px; spacing: 6px; background: transparent; border: none; }"
+			"QFrame#nodeWorkflowTriggerWallControls QLabel { color: #b8c4d0; font-size: 12px; background: transparent; border: none; }"
+			"QFrame#nodeWorkflowTriggerWallControls QLabel:disabled { color: #64707d; }"
+			"QFrame#nodeWorkflowTriggerWallControls QDoubleSpinBox,"
+			"QFrame#nodeWorkflowTriggerWallControls QSpinBox { background: #0d1318; color: #e6edf3; border: 1px solid #253545; border-radius: 4px; padding: 2px 6px; font-size: 12px; }"
+			"QFrame#nodeWorkflowTriggerWallControls QDoubleSpinBox:disabled,"
+			"QFrame#nodeWorkflowTriggerWallControls QSpinBox:disabled { background: #141920; color: #64707d; border-color: #1f2833; }"
 						   "QFrame#nodeWorkflowTriggerWallBezel { background: #0b1015; border: 1px solid #22303d; border-radius: 6px; }"
 						   "QFrame#nodeWorkflowTriggerWallColumn { background: #0f161d; border: 1px solid #1e2c3a; border-radius: 5px; }"
 						   "QFrame#nodeWorkflowTriggerWallColHeader { background: #141e28; border: 1px solid #223242; border-radius: 4px; }"
@@ -1273,6 +1283,109 @@ public:
 		headerLayout->addWidget(m_playheadLabel);
 		rootLayout->addWidget(header);
 
+		auto* controlsBar = new QFrame(this);
+		controlsBar->setObjectName(QStringLiteral("nodeWorkflowTriggerWallControls"));
+		auto* controlsLayout = new QHBoxLayout(controlsBar);
+		controlsLayout->setContentsMargins(16, 6, 16, 6);
+		controlsLayout->setSpacing(10);
+
+		const auto hideQuietLabel = QCoreApplication::translate("lmms::gui::MainWindow", "Hide quiet triggers");
+		m_silenceEnabledCheck = new QCheckBox(hideQuietLabel, controlsBar);
+		m_silenceEnabledCheck->setObjectName(QStringLiteral("triggerWallSilenceEnabled"));
+		m_silenceEnabledCheck->setAccessibleName(hideQuietLabel);
+		m_silenceEnabledCheck->setToolTip(QCoreApplication::translate("lmms::gui::MainWindow",
+			"Hide triggers whose audio output stays below the silence threshold for the configured duration."));
+		controlsLayout->addWidget(m_silenceEnabledCheck);
+
+		const auto thresholdText = QCoreApplication::translate("lmms::gui::MainWindow", "Threshold");
+		auto* thresholdLabel = new QLabel(thresholdText, controlsBar);
+		m_silenceThresholdSpin = new QDoubleSpinBox(controlsBar);
+		m_silenceThresholdSpin->setObjectName(QStringLiteral("triggerWallSilenceThreshold"));
+		m_silenceThresholdSpin->setAccessibleName(
+			QCoreApplication::translate("lmms::gui::MainWindow", "Silence threshold (dBFS)"));
+		m_silenceThresholdSpin->setToolTip(QCoreApplication::translate(
+			"lmms::gui::MainWindow", "Audio level in dBFS below which a trigger is considered quiet."));
+		m_silenceThresholdSpin->setDecimals(1);
+		m_silenceThresholdSpin->setRange(-120.0, 0.0);
+		m_silenceThresholdSpin->setSingleStep(1.0);
+		m_silenceThresholdSpin->setSuffix(QStringLiteral(" dBFS"));
+		m_silenceThresholdSpin->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+		thresholdLabel->setBuddy(m_silenceThresholdSpin);
+		controlsLayout->addWidget(thresholdLabel);
+		controlsLayout->addWidget(m_silenceThresholdSpin);
+
+		const auto holdText = QCoreApplication::translate("lmms::gui::MainWindow", "Quiet time");
+		auto* holdLabel = new QLabel(holdText, controlsBar);
+		m_silenceHoldSpin = new QSpinBox(controlsBar);
+		m_silenceHoldSpin->setObjectName(QStringLiteral("triggerWallSilenceHold"));
+		m_silenceHoldSpin->setAccessibleName(
+			QCoreApplication::translate("lmms::gui::MainWindow", "Continuous quiet time (ms)"));
+		m_silenceHoldSpin->setToolTip(QCoreApplication::translate("lmms::gui::MainWindow",
+			"Continuous time in milliseconds a trigger must stay below the threshold before hiding."));
+		m_silenceHoldSpin->setRange(1, 30000);
+		m_silenceHoldSpin->setSingleStep(50);
+		m_silenceHoldSpin->setSuffix(QStringLiteral(" ms"));
+		m_silenceHoldSpin->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+		holdLabel->setBuddy(m_silenceHoldSpin);
+		controlsLayout->addWidget(holdLabel);
+		controlsLayout->addWidget(m_silenceHoldSpin);
+		controlsLayout->addStretch();
+		rootLayout->addWidget(controlsBar);
+
+		auto* config = ConfigManager::inst();
+		bool validEnabled = false;
+		const QString savedEnabled = config->value("ui", "triggerwallsilenceenabled");
+		const int savedEnabledInt = savedEnabled.toInt(&validEnabled);
+		const bool silenceEnabled = savedEnabled.isEmpty() || !validEnabled ? true : (savedEnabledInt != 0);
+
+		bool validThreshold = false;
+		const double savedThreshold = config->value("ui", "triggerwallsilencedb").toDouble(&validThreshold);
+		const double silenceThreshold
+			= validThreshold && std::isfinite(savedThreshold) ? savedThreshold : TriggerWallSilence::DefaultThresholdDb;
+
+		bool validHold = false;
+		const int savedHold = config->value("ui", "triggerwallsilenceholdms").toInt(&validHold);
+		const int silenceHold = validHold ? savedHold : TriggerWallSilence::DefaultHoldMs;
+
+		{
+			const QSignalBlocker blockEnabled(m_silenceEnabledCheck);
+			const QSignalBlocker blockThreshold(m_silenceThresholdSpin);
+			const QSignalBlocker blockHold(m_silenceHoldSpin);
+			m_silenceEnabledCheck->setChecked(silenceEnabled);
+			m_silenceThresholdSpin->setValue(silenceThreshold);
+			m_silenceHoldSpin->setValue(silenceHold);
+		}
+
+		auto updateSilenceControlsEnabled = [thresholdLabel, holdLabel, this](bool enabled) {
+			thresholdLabel->setEnabled(enabled);
+			m_silenceThresholdSpin->setEnabled(enabled);
+			holdLabel->setEnabled(enabled);
+			m_silenceHoldSpin->setEnabled(enabled);
+		};
+		updateSilenceControlsEnabled(m_silenceEnabledCheck->isChecked());
+		configureSilence(
+			m_silenceEnabledCheck->isChecked(), m_silenceThresholdSpin->value(), m_silenceHoldSpin->value());
+
+		connect(m_silenceEnabledCheck, &QCheckBox::toggled, this,
+			[config, updateSilenceControlsEnabled, this](bool checked) {
+				updateSilenceControlsEnabled(checked);
+				config->setValue(
+					"ui", "triggerwallsilenceenabled", checked ? QStringLiteral("1") : QStringLiteral("0"));
+				m_silenceSettingsDirty = true;
+				configureSilence(checked, m_silenceThresholdSpin->value(), m_silenceHoldSpin->value());
+			});
+		connect(m_silenceThresholdSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+			[config, this](double value) {
+				config->setValue("ui", "triggerwallsilencedb", QString::number(value, 'f', 1));
+				m_silenceSettingsDirty = true;
+				configureSilence(m_silenceEnabledCheck->isChecked(), value, m_silenceHoldSpin->value());
+			});
+		connect(m_silenceHoldSpin, qOverload<int>(&QSpinBox::valueChanged), this, [config, this](int value) {
+			config->setValue("ui", "triggerwallsilenceholdms", QString::number(value));
+			m_silenceSettingsDirty = true;
+			configureSilence(m_silenceEnabledCheck->isChecked(), m_silenceThresholdSpin->value(), value);
+		});
+
 		auto* bezelWrap = new QHBoxLayout;
 		bezelWrap->setContentsMargins(14, 0, 14, 0);
 		auto* bezel = new QFrame(this);
@@ -1297,7 +1410,7 @@ public:
 		const QScreen* screen = parent ? parent->screen() : QGuiApplication::primaryScreen();
 		const QRect avail = screen ? screen->availableGeometry() : QRect(0, 0, 1280, 720);
 		constexpr int RowPitch = 82;
-		constexpr int ChromeHeight = 148;
+		constexpr int ChromeHeight = 188;
 		const int usableHeight = std::max(1, avail.height() - 80);
 		const int visibleRows = std::max(1, (usableHeight - ChromeHeight) / RowPitch);
 		const int dialogWidth = std::min(960, std::max(1, avail.width() - 60));
@@ -1329,6 +1442,26 @@ public:
 	void setOnHidden(std::function<void()> callback)
 	{
 		m_onHidden = std::move(callback);
+	}
+
+	void configureSilence(bool enabled, double thresholdDb, int holdMs)
+	{ m_silence.configure(enabled, thresholdDb, holdMs); }
+
+	void restartSilence() { m_silence.restart(); }
+
+	bool hidesTrigger(
+		const NodePatternTriggers::Trigger& event, const AudioBusHandle* bus, TriggerWallSilence::Milliseconds now)
+	{
+		const TriggerKey key{event.track, event.songClip, event.pattern, event.kind};
+		auto& observation
+			= m_silenceObservations.try_emplace(key, SilenceObservation{event.startedAtMs, now}).first->second;
+		observation.seenAt = now;
+		return bus && m_silence.hides(now, observation.startedAt, bus->triggerWallLastAudibleMs());
+	}
+
+	void finishSilenceRefresh(TriggerWallSilence::Milliseconds now)
+	{
+		std::erase_if(m_silenceObservations, [now](const auto& entry) { return entry.second.seenAt != now; });
 	}
 
 	QList<qreal> cachedWaveform(SampleClip& sampleClip)
@@ -1369,6 +1502,7 @@ public:
 	void clear()
 	{
 		m_waveformCache.clear();
+		m_silenceObservations.clear();
 		for (auto& col : m_columns)
 		{
 			col.items.clear();
@@ -1382,6 +1516,11 @@ protected:
 	void hideEvent(QHideEvent* event) override
 	{
 		QDialog::hideEvent(event);
+		if (m_silenceSettingsDirty)
+		{
+			m_silenceSettingsDirty = false;
+			ConfigManager::inst()->saveConfigFile();
+		}
 		if (!event->spontaneous() && m_onHidden)
 		{
 			m_onHidden();
@@ -1508,9 +1647,21 @@ private:
 	QFont m_monoFont;
 	QLabel* m_timelineLabel = nullptr;
 	QLabel* m_playheadLabel = nullptr;
+	QCheckBox* m_silenceEnabledCheck = nullptr;
+	QDoubleSpinBox* m_silenceThresholdSpin = nullptr;
+	QSpinBox* m_silenceHoldSpin = nullptr;
+	bool m_silenceSettingsDirty = false;
 	ColumnState m_columns[3];
 	std::function<void()> m_onHidden;
 	QHash<WaveformKey, QList<qreal>> m_waveformCache;
+	TriggerWallSilence m_silence;
+	using TriggerKey = std::tuple<const Track*, const Clip*, int, NodePatternTriggers::Kind>;
+	struct SilenceObservation
+	{
+		TriggerWallSilence::Milliseconds startedAt;
+		TriggerWallSilence::Milliseconds seenAt;
+	};
+	std::map<TriggerKey, SilenceObservation> m_silenceObservations;
 };
 
 void MainWindow::showGlobalTriggerMonitor()
@@ -1527,6 +1678,7 @@ void MainWindow::showGlobalTriggerMonitor()
 			NodePatternTriggers::setMonitoring(false);
 		});
 	}
+	if (!m_globalTriggerMonitor->isVisible()) { m_globalTriggerMonitor->restartSilence(); }
 	NodePatternTriggers::setMonitoring(true);
 	if (m_globalTriggerMonitorTimer && !m_globalTriggerMonitorTimer->isActive())
 	{
@@ -1577,6 +1729,7 @@ void MainWindow::refreshGlobalTriggerMonitor()
 	const auto& patternMembers = Engine::patternStore()->tracks();
 	const auto& songTracks = song->tracks();
 	const tick_t songTick = song->getPlayPos(Song::PlayMode::Song).getTicks();
+	const auto now = TriggerWallSilence::nowMs();
 
 	QList<TriggerWallItem> items;
 	items.reserve(static_cast<qsizetype>(events.size()));
@@ -1635,6 +1788,11 @@ void MainWindow::refreshGlobalTriggerMonitor()
 			label = tr("Song Editor · %1").arg(track->name());
 			clipTick = songTick - clip->startPosition().getTicks() - clip->startTimeOffset().getTicks();
 		}
+
+		const AudioBusHandle* bus = nullptr;
+		if (auto* instrument = dynamic_cast<InstrumentTrack*>(track)) { bus = instrument->audioBusHandle(); }
+		else if (auto* sample = dynamic_cast<SampleTrack*>(track)) { bus = sample->audioBusHandle(); }
+		if (m_globalTriggerMonitor->hidesTrigger(event, bus, now)) { continue; }
 
 		const auto clipLength = std::max(1, clip->length().getTicks());
 		TriggerWallItem item;
@@ -1713,6 +1871,7 @@ void MainWindow::refreshGlobalTriggerMonitor()
 		items.append(std::move(item));
 	}
 
+	m_globalTriggerMonitor->finishSilenceRefresh(now);
 	m_globalTriggerMonitor->updateRows(items, timelineName, timelinePosition, song->getTempo());
 }
 

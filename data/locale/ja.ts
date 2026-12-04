@@ -11653,6 +11653,38 @@ Please visit http://lmms.sf.net/wiki for documentation on LMMS.</source>
         <translation>グローバルトリガーウォール</translation>
     </message>
     <message>
+        <source>Hide quiet triggers</source>
+        <translation>無音トリガーを非表示</translation>
+    </message>
+    <message>
+        <source>Hide triggers whose audio output stays below the silence threshold for the configured duration.</source>
+        <translation>オーディオ出力が設定時間以上にわたり無音しきい値を下回るトリガーを非表示にします。</translation>
+    </message>
+    <message>
+        <source>Threshold</source>
+        <translation>しきい値</translation>
+    </message>
+    <message>
+        <source>Silence threshold (dBFS)</source>
+        <translation>無音しきい値 (dBFS)</translation>
+    </message>
+    <message>
+        <source>Audio level in dBFS below which a trigger is considered quiet.</source>
+        <translation>この dBFS レベルを下回るとトリガーが無音とみなされます。</translation>
+    </message>
+    <message>
+        <source>Quiet time</source>
+        <translation>無音時間</translation>
+    </message>
+    <message>
+        <source>Continuous quiet time (ms)</source>
+        <translation>連続無音時間 (ms)</translation>
+    </message>
+    <message>
+        <source>Continuous time in milliseconds a trigger must stay below the threshold before hiding.</source>
+        <translation>トリガーが非表示になるまでしきい値を下回り続ける必要のある時間（ミリ秒）です。</translation>
+    </message>
+    <message>
         <source>Global Trigger Monitor</source>
         <translation>グローバルトリガーモニター</translation>
     </message>

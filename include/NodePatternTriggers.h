@@ -49,6 +49,7 @@ public:
 		Clock::time_point playbackTime;
 		const Track* track = nullptr;
 		const Clip* songClip = nullptr;
+		Clock::rep startedAtMs = 0;
 	};
 
 	static bool watches(const Track* track)
@@ -126,7 +127,7 @@ public:
 		}
 		auto& slot = s_active[index];
 		slot.finishedAt.store(0, std::memory_order_relaxed);
-		slot.trigger = {pattern, kind, tick, {}, {}, {}, track, songClip};
+		slot.trigger = {pattern, kind, tick, {}, {}, {}, track, songClip, now};
 		if (kind == Kind::Step)
 		{
 			slot.trigger.notes.set(0);
@@ -247,6 +248,7 @@ public:
 			else if (match->active && item.active)
 			{
 				match->trigger.notes |= entry.notes;
+				match->trigger.startedAtMs = std::min(match->trigger.startedAtMs, entry.startedAtMs);
 			}
 			else if (!match->active && !item.active)
 			{

@@ -1639,3 +1639,12 @@
 - Qt Windows 原生用例 nodeWorkflowTriggerWall PASS，验证经典菜单与图标、英文标题、歌曲来源标签和 BBT、转换节点后根图快捷入口以及子图右键入口移除。全量播放组合及设备验收 MANUAL/PENDING，生命周期用例 SKIPPED（用户禁止）。
 - build/packages/lmms-global-trigger-monitor-win64-incremental.exe 固定安装目标 D:/Program Files/LMMS。6 项负载和 PDB 哈希、VerifyOnly 通过，未安装。SHA256 AFF48FC2A8309278736B780B5762DCD29192E4EC5734F3FD093479A80FE89539。
 - 构建、测试、打包日志位于 build/global-trigger-monitor-{build,native-test,package}.log。歌曲来源截图 build/ui-baseline/node-trigger-wall.png。修改范围含上述源码、定向原生用例、SVG、四份 TS 和本交接。dev 阶段提交的远端状态以 git ls-remote origin refs/heads/dev 为准。保留现有未跟踪本地文件。
+
+## Global Trigger Wall 静音阈值（2026-12-04）
+
+- COMPLETED。经典与节点共用全局大屏静音筛选，默认开启、-70 dBFS、连续低于阈值 1000 ms 隐藏。开关、阈值和时长保存在应用设置。保留 65 ms 大屏独立刷新。隐藏只影响显示，仍在记录中的条目在轨道总线峰值恢复时重现。
+- 峰值测量在轨道总线效果处理后覆盖所有声道，监控数据位于现有的效果链分配中，未改变 AudioBusHandle 的成员布局。节点连线继续独立使用自身门限。相关文件为 AudioBusHandle、NodePatternTriggers、TriggerWallSilence、MainWindow、UiBaselineCapture、四份 TS 和本交接。
+- buildtools/build.py --window Release 主程序、定向用例和中日英韩四份 QM 构建 PASS。核对运行产物 build/Release/lmms.exe 及同目录 plugins 下 amplifier、kicker、tripleoscillator。lconvert 验证每份 QM 的 8 条新文案。
+- 原生 Qt Windows 用例 nodeWorkflowTriggerWall PASS，检查默认值、静音隐藏、连续静音重新触发不显示、总线峰值恢复后重现、自定义时长、关闭筛选，以及节点模式共用窗口。其余设备和项目组合 MANUAL/PENDING，生命周期用例 SKIPPED（用户禁止）。截图 build/ui-baseline/node-trigger-wall-silence.png。
+- 正式固定目标 D:/Program Files/LMMS 的 build/packages/lmms-trigger-wall-silence-win64-incremental.exe。6 项负载、PDB 哈希和 VerifyOnly PASS，未安装。SHA256 0862F5662E867A5EF40A7A6062E56B38F62CEACD4B1AB92314D7890BE7A22CF2。
+- 日志位于 build/trigger-wall-silence-{build,native-test,package}.log。本节随 dev 阶段提交，远端状态以 git ls-remote origin refs/heads/dev 核对。已有未跟踪缓存、日志与二进制保留。

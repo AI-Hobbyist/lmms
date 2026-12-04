@@ -2046,6 +2046,13 @@ private slots:
 		QCOMPARE(dialog->windowTitle(), QStringLiteral("Global Trigger Wall"));
 		QCOMPARE(dialog->findChildren<QWidget*>("nodeWorkflowTriggerWallColumn").size(), 3);
 		QVERIFY(dialog->height() <= dialog->screen()->availableGeometry().height());
+		auto* silenceEnabled = dialog->findChild<QCheckBox*>("triggerWallSilenceEnabled");
+		auto* silenceThreshold = dialog->findChild<QDoubleSpinBox*>("triggerWallSilenceThreshold");
+		auto* silenceHold = dialog->findChild<QSpinBox*>("triggerWallSilenceHold");
+		QVERIFY(silenceEnabled && silenceThreshold && silenceHold);
+		QVERIFY(silenceEnabled->isChecked());
+		QCOMPARE(silenceThreshold->value(), -70.0);
+		QCOMPARE(silenceHold->value(), 1000);
 
 		auto* track = dynamic_cast<InstrumentTrack*>(song->tracks().front());
 		QVERIFY(track);
@@ -2072,7 +2079,22 @@ private slots:
 		QVERIFY(std::any_of(labels.cbegin(), labels.cend(), [track](const QLabel* label) {
 			return label->text().contains(QStringLiteral("Song Editor")) && label->text().contains(track->name());
 		}));
-		capture(dialog, "node-trigger-wall");
+		capture(dialog, "node-trigger-wall-silence");
+		QTRY_VERIFY(!dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview"));
+		QVERIFY(track->play(start, engine->framesPerPeriod(), 0));
+		QTest::qWait(100);
+		QVERIFY(!dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview"));
+		// Advance past the note-on so the existing handle resumes without another trigger.
+		song->getTimeline(Song::PlayMode::Song).incrementTicks(1);
+		engine->renderNextPeriod();
+		engine->renderNextPeriod();
+		QTRY_VERIFY(dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview"));
+		silenceThreshold->setValue(0.0);
+		silenceHold->setValue(200);
+		QTRY_VERIFY(!dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview"));
+		silenceEnabled->setChecked(false);
+		QVERIFY(!silenceThreshold->isEnabled() && !silenceHold->isEnabled());
+		QTRY_VERIFY(dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview"));
 		song->stop();
 		engine->renderNextPeriod();
 		engine->restoreAudioDevice();

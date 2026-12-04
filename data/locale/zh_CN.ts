@@ -11693,6 +11693,38 @@ Please visit http://lmms.sf.net/wiki for documentation on LMMS.</source>
         <translation>全局触发大屏</translation>
     </message>
     <message>
+        <source>Hide quiet triggers</source>
+        <translation>隐藏静音触发器</translation>
+    </message>
+    <message>
+        <source>Hide triggers whose audio output stays below the silence threshold for the configured duration.</source>
+        <translation>当触发器的音频输出在设定时间内持续低于静音阈值时将其隐藏。</translation>
+    </message>
+    <message>
+        <source>Threshold</source>
+        <translation>阈值</translation>
+    </message>
+    <message>
+        <source>Silence threshold (dBFS)</source>
+        <translation>静音阈值 (dBFS)</translation>
+    </message>
+    <message>
+        <source>Audio level in dBFS below which a trigger is considered quiet.</source>
+        <translation>低于此 dBFS 音频电平时，触发器将被视为静音。</translation>
+    </message>
+    <message>
+        <source>Quiet time</source>
+        <translation>静音时长</translation>
+    </message>
+    <message>
+        <source>Continuous quiet time (ms)</source>
+        <translation>持续静音时长 (ms)</translation>
+    </message>
+    <message>
+        <source>Continuous time in milliseconds a trigger must stay below the threshold before hiding.</source>
+        <translation>触发器在隐藏前必须持续低于阈值的毫秒数。</translation>
+    </message>
+    <message>
         <source>Song Editor · %1</source>
         <translation>歌曲编辑器 · %1</translation>
     </message>

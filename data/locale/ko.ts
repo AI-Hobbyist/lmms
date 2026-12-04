@@ -11653,6 +11653,38 @@ LMMS에 대한 문서는 http://lmms.sf.net/wiki를 방문하세요.</translatio
         <translation>전역 트리거 월</translation>
     </message>
     <message>
+        <source>Hide quiet triggers</source>
+        <translation>무음 트리거 숨기기</translation>
+    </message>
+    <message>
+        <source>Hide triggers whose audio output stays below the silence threshold for the configured duration.</source>
+        <translation>오디오 출력이 설정된 시간 동안 무음 임계값 미만으로 유지되는 트리거를 숨깁니다.</translation>
+    </message>
+    <message>
+        <source>Threshold</source>
+        <translation>임계값</translation>
+    </message>
+    <message>
+        <source>Silence threshold (dBFS)</source>
+        <translation>무음 임계값 (dBFS)</translation>
+    </message>
+    <message>
+        <source>Audio level in dBFS below which a trigger is considered quiet.</source>
+        <translation>이 dBFS 오디오 레벨 미만이면 트리거가 무음으로 간주됩니다.</translation>
+    </message>
+    <message>
+        <source>Quiet time</source>
+        <translation>무음 시간</translation>
+    </message>
+    <message>
+        <source>Continuous quiet time (ms)</source>
+        <translation>연속 무음 시간 (ms)</translation>
+    </message>
+    <message>
+        <source>Continuous time in milliseconds a trigger must stay below the threshold before hiding.</source>
+        <translation>트리거가 숨겨지기 전에 임계값 미만으로 연속 유지되어야 하는 시간(밀리초)입니다.</translation>
+    </message>
+    <message>
         <source>Global Trigger Monitor</source>
         <translation>전역 트리거 모니터</translation>
     </message>
