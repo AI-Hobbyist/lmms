@@ -8,6 +8,8 @@
 #include "Engine.h"
 #include "AudioEngine.h"
 #include "Mixer.h"
+#include "NodePatternTriggers.h"
+#include "PatternStore.h"
 #include "Song.h"
 #include "agent/IncrementalUndo.h"
 #include "EffectChain.h"
@@ -500,8 +502,11 @@ bool SVSTrack::play(const TimePos& start, f_cnt_t frames, f_cnt_t offset, int cl
 		m_activeNotes.clear();
 	}
 	m_lastActivityTick = int(start);
+	const auto* song = Engine::getSong();
+	const bool monitorSong = clipNum < 0 && trackContainer() == song && song->playMode() == Song::PlayMode::Song;
+	const bool monitorPattern = clipNum >= 0 && trackContainer() == Engine::patternStore();
 	auto playRegion = [&](std::shared_ptr<const svs::Audio> audio, std::shared_ptr<const svs::VolumeAutomation> volume,
-						  double position, double end, double contentOffset) {
+						  double position, double end, double contentOffset, const SVSClip* clip = nullptr) {
 		if (!audio || playTick >= end) return false;
 		const auto& mapping = audio->mapping;
 		const double begin = contentOffset == 0 ? std::min(position, mapping.projectTick(audio->startTick)) : position;
@@ -512,8 +517,15 @@ bool SVSTrack::play(const TimePos& start, f_cnt_t frames, f_cnt_t offset, int cl
 			+ remainder * audio->rate / Engine::audioEngine()->outputSampleRate();
 		auto bounded = f_cnt_t(std::ceil(std::max(
 			0., std::min(double(Engine::framesPerTick()), (end - playTick) * Engine::framesPerTick()) - remainder)));
-		return Engine::audioEngine()->addPlayHandle(
-			new SVSPlaybackHandle(this, std::move(audio), std::move(volume), sampleStart, bounded, offset));
+		auto* handle = new SVSPlaybackHandle(this, std::move(audio), std::move(volume), sampleStart, bounded, offset);
+		const bool added = Engine::audioEngine()->addPlayHandle(handle);
+		if (added && bounded > 0 && clip && (monitorSong || monitorPattern) && NodePatternTriggers::monitoring())
+		{
+			const auto tick = monitorSong ? static_cast<tick_t>(playTick - position + contentOffset) : start.getTicks();
+			NodePatternTriggers::record(
+				this, clipNum, NodePatternTriggers::Kind::Svs, tick, handle, -1, monitorSong ? clip : nullptr);
+		}
+		return added;
 	};
 	const auto frozen = Engine::getSong()->isExporting() ? std::atomic_load(&m_exportRegions) : nullptr;
 	if (frozen)
@@ -545,7 +557,7 @@ bool SVSTrack::play(const TimePos& start, f_cnt_t frames, f_cnt_t offset, int cl
 			}
 			if (!clip->isMuted())
 				played = playRegion(clip->audio(), clip->volumeAutomation(), int(clip->startPosition()),
-							 int(clip->endPosition()), -int(clip->startTimeOffset()))
+							 int(clip->endPosition()), -int(clip->startTimeOffset()), clip)
 					|| played;
 		};
 		if (eventConnected)

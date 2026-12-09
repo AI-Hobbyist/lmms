@@ -24,7 +24,13 @@ class Track;
 class NodePatternTriggers
 {
 public:
-	enum class Kind { Step, Note, Audio };
+	enum class Kind
+	{
+		Step,
+		Note,
+		Audio,
+		Svs
+	};
 	using Clock = std::chrono::steady_clock;
 	using Notes = std::bitset<NumKeys>;
 	static constexpr int DefaultHideDelayMs = 1000;
@@ -98,6 +104,24 @@ public:
 		const auto used = s_used.load(std::memory_order_relaxed);
 		const auto now = clockMilliseconds();
 		const auto delay = s_hideDelayMs.load(std::memory_order_relaxed);
+		if (kind == Kind::Svs)
+		{
+			// SVS renders one tick per handle. Keep a single observation through consecutive ticks.
+			for (std::size_t i = 0; i < used; ++i)
+			{
+				auto& slot = s_active[i];
+				auto& entry = slot.trigger;
+				const auto finished = slot.finishedAt.load(std::memory_order_relaxed);
+				if (entry.kind == kind && entry.track == track && entry.songClip == songClip && entry.pattern == pattern
+					&& tick >= entry.tick && tick - entry.tick <= 1
+					&& (slot.handle.load(std::memory_order_acquire) || (finished > 0 && now - finished < delay)))
+				{
+					entry.tick = tick;
+					slot.handle.store(handle, std::memory_order_release);
+					return;
+				}
+			}
+		}
 		std::size_t index = 0;
 		std::optional<std::size_t> oldestFinished;
 		while (index < used)

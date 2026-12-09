@@ -1,3 +1,11 @@
+## 全局触发大屏 SVS（2026-12-09）
+
+- 状态 `COMPLETED`。设计画板是 Penpot「LMMS → 节拍触发大屏」中的「Song Editor — 节拍触发大屏 (4栏含SVS)」，ID `90f0ed91-2369-8000-8009-120f7a805bc6`。
+- 全局触发大屏新增 SVS 栏。字幕行显示说话人、通道和卡拉 OK 唱词，当前词高亮。按当前拍号的一拍空拍分句，长句跟随唱词横向滚动。缩略图叠加实心音符、半透明波形及播放线。
+- 改动在 `include/NodePatternTriggers.h`、`src/tracks/SVSTrack.cpp`、`src/gui/MainWindow.cpp`、`tests/ui/UiBaselineCapture.cpp`。分支 `dev`，只交付本任务改动，保留既有工作区修改。
+- `PASS` Windows Release `buildtools/build.py --window`，开发主程序 `build/Release/lmms.exe`，确认开发插件位置为 `build/Release/plugins`。原生 Windows Qt 定向用例 `nodeWorkflowTriggerWallSvs` 共 3 项通过（含 QtTest 初始化与收尾），0 失败。截图 `build/ui-baseline/node-trigger-wall-svs-{start,scroll,next-phrase}.png` 已检查。日志 `build/svs-trigger-wall-{build,native,package}.log`。生命周期用例按用户要求跳过。没有可用的可靠 Codex 额度读数。
+- `PASS` 自解压增量包 `build/packages/lmms-svs-trigger-wall-win64.exe`，SHA256 `0392BB9622022586CF87A52C442145492C231BF07E1449FC48D843BEB0AAB836`。保持 3286 个已安装导出符号，包内仅替换 `lmms.exe`，固定目录 `D:\Program Files\LMMS`，`VerifyOnly` 通过。未执行安装。
+
 ## Agent 对外工具命名（2026-12-05）
 
 - 状态 `COMPLETED`。Chat 和 MCP 统一使用 `lmms_` 开头的小写下划线工具名，校验重名和长度。MCP 拒绝旧名称。内部命令和脚本仍使用原命令 ID，已有 Chat 历史保留旧记录。

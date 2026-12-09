@@ -62,6 +62,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QTextLayout>
 #include <QToolButton>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -69,9 +70,9 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <tuple>
 #include <utility>
-#include <memory>
 
 #include "AboutDialog.h"
 #include "AutomationClip.h"
@@ -79,13 +80,14 @@
 #include "ControllerRackView.h"
 #include "DataFile.h"
 #include "DeprecationHelper.h"
-#include "embed.h"
 #include "Effect.h"
 #include "EffectChain.h"
-#include "vsthost/VstNodePorts.h"
-#include "vsthost/NativeVstPresetDrop.h"
 #include "EffectSelectDialog.h"
 #include "Engine.h"
+#include "SVSProjectController.h"
+#include "embed.h"
+#include "vsthost/NativeVstPresetDrop.h"
+#include "vsthost/VstNodePorts.h"
 #ifdef LMMS_BUILD_WIN32
 #include "vsthost/CatalogJobs.h"
 #endif
@@ -955,6 +957,14 @@ private:
 	bool m_fired = false;
 };
 
+struct TriggerWallLyrics
+{
+	QString text;
+	int sung = 0;
+	int current = 0;
+
+	bool operator==(const TriggerWallLyrics&) const = default;
+};
 
 struct TriggerWallItem
 {
@@ -969,6 +979,7 @@ struct TriggerWallItem
 	QList<QRectF> notes;
 	qreal previewPosition = 0;
 	QList<qreal> waveform;
+	TriggerWallLyrics lyrics;
 	bool fromPattern = false;
 	qsizetype trackOrder = 0;
 	tick_t clipStart = 0;
@@ -979,6 +990,144 @@ struct TriggerWallItem
 		return kind == other.kind && pattern == other.pattern && type == other.type && detail == other.detail
 			&& steps == other.steps && notes == other.notes && waveform == other.waveform;
 	}
+};
+
+void fillTriggerWallSvs(TriggerWallItem& item, const SVSClip& clip, double tick, tick_t ticksPerBeat)
+{
+	const double begin = -clip.startTimeOffset().getTicks();
+	const double length = std::max(1, clip.length().getTicks());
+	const double end = begin + length;
+	item.previewPosition = std::clamp((tick - begin) / length, 0.0, 1.0);
+
+	if (const auto audio = clip.audio())
+	{
+		constexpr int Bins = 64;
+		const auto frames = static_cast<double>(audio->samples.size() / 2);
+		item.waveform.reserve(Bins);
+		for (int i = 0; i < Bins; ++i)
+		{
+			const auto frameAt = [&](int bin) {
+				return std::clamp(
+					audio->mapping.samplePosition(begin + length * bin / Bins, audio->startTick, audio->rate), 0.0,
+					frames);
+			};
+			const auto first = static_cast<std::size_t>(frameAt(i));
+			const auto last = static_cast<std::size_t>(std::ceil(frameAt(i + 1)));
+			const auto peak = audio->waveform.peak(first, last);
+			item.waveform.append(std::max(-peak.minimum, peak.maximum));
+		}
+	}
+
+	QList<const svs::Note*> notes;
+	for (const auto& note : clip.notes())
+	{
+		if (note.duration > 0 && note.tick < end && note.tick + note.duration > begin) { notes.append(&note); }
+	}
+	if (notes.isEmpty()) { return; }
+	std::stable_sort(notes.begin(), notes.end(), [](const auto* a, const auto* b) { return a->tick < b->tick; });
+	const auto [low, high] = std::minmax_element(
+		notes.cbegin(), notes.cend(), [](const auto* a, const auto* b) { return a->pitch < b->pitch; });
+	const double range = std::max(2.0, (*high)->pitch - (*low)->pitch + 2);
+
+	qsizetype phraseStart = 0;
+	qsizetype phraseEnd = notes.size();
+	double soundingUntil = begin;
+	for (qsizetype i = 0; i < notes.size(); ++i)
+	{
+		const auto& note = *notes[i];
+		const auto left = (std::max(note.tick, begin) - begin) / length;
+		const auto right = (std::min(note.tick + note.duration, end) - begin) / length;
+		item.notes.append(QRectF(left, ((*high)->pitch - note.pitch + 1) / range, right - left, 0));
+
+		if (i > 0 && note.tick - soundingUntil >= ticksPerBeat && phraseEnd == notes.size())
+		{
+			if (tick >= note.tick) { phraseStart = i; }
+			else
+			{
+				phraseEnd = i;
+			}
+		}
+		soundingUntil = std::max(soundingUntil, note.tick + note.duration);
+	}
+
+	for (qsizetype i = phraseStart; i < phraseEnd; ++i)
+	{
+		const auto& note = *notes[i];
+		const auto word = note.lyric.simplified();
+		if (word.isEmpty()) { continue; }
+		if (!item.lyrics.text.isEmpty()) { item.lyrics.text += QChar(0x2009); }
+		const auto start = static_cast<int>(item.lyrics.text.size());
+		item.lyrics.text += word;
+		if (tick >= note.tick && tick < note.tick + note.duration)
+		{
+			item.lyrics.sung = start;
+			item.lyrics.current = static_cast<int>(word.size());
+		}
+		else if (tick >= note.tick + note.duration && item.lyrics.current == 0)
+		{
+			item.lyrics.sung = static_cast<int>(item.lyrics.text.size());
+		}
+	}
+}
+
+class TriggerWallSubtitle final : public QWidget
+{
+public:
+	TriggerWallSubtitle(const QString& detail, QWidget* parent)
+		: QWidget(parent)
+		, m_detail(detail)
+	{
+		auto smallFont = font();
+		smallFont.setPixelSize(11);
+		setFont(smallFont);
+		setFixedHeight(fontMetrics().height());
+		setObjectName(QStringLiteral("triggerWallSvsSubtitle"));
+		setAccessibleName(m_detail);
+	}
+
+	void setLyrics(const TriggerWallLyrics& lyrics)
+	{
+		if (lyrics == m_lyrics) { return; }
+		m_lyrics = lyrics;
+		setAccessibleName(m_detail + m_lyrics.text);
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent*) override
+	{
+		QPainter painter(this);
+		const auto detail = fontMetrics().elidedText(m_detail, Qt::ElideRight, width() / 2);
+		painter.setPen(QColor("#8ba3b8"));
+		painter.drawText(0, fontMetrics().ascent(), detail);
+		if (m_lyrics.text.isEmpty()) { return; }
+
+		QTextLayout layout(m_lyrics.text, font());
+		QTextCharFormat sung, current, pending;
+		sung.setForeground(QColor("#c398f7"));
+		current.setForeground(QColor("#fde047"));
+		current.setFontWeight(QFont::Bold);
+		pending.setForeground(QColor("#94a3b8"));
+		const int activeEnd = m_lyrics.sung + m_lyrics.current;
+		layout.setFormats({{0, m_lyrics.sung, sung}, {m_lyrics.sung, m_lyrics.current, current},
+			{activeEnd, static_cast<int>(m_lyrics.text.size()) - activeEnd, pending}});
+		layout.beginLayout();
+		auto line = layout.createLine();
+		line.setNumColumns(static_cast<int>(m_lyrics.text.size()));
+		layout.endLayout();
+
+		const auto left = fontMetrics().horizontalAdvance(detail);
+		const qreal available = width() - left;
+		const qreal overflow = std::max<qreal>(0, line.naturalTextWidth() - available);
+		const qreal focus = (line.cursorToX(m_lyrics.sung) + line.cursorToX(activeEnd)) / 2;
+		const qreal scroll = std::clamp(focus - available / 2, qreal(0), overflow);
+		painter.setClipRect(QRectF(left, 0, available, height()));
+		layout.draw(&painter, QPointF(left - scroll, 0));
+	}
+
+private:
+	QString m_detail;
+	TriggerWallLyrics m_lyrics;
 };
 
 class TriggerWallPreview final : public QWidget
@@ -995,6 +1144,7 @@ public:
 		, m_previewPosition(item.previewPosition)
 	{
 		setObjectName("nodeWorkflowTriggerWallPreview");
+		setProperty("previewPosition", item.previewPosition);
 		setFixedHeight(28);
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	}
@@ -1025,6 +1175,11 @@ protected:
 		{
 			background = QColor("#1c150c");
 			border = QColor("#3f2c15");
+		}
+		else if (m_kind == NodePatternTriggers::Kind::Svs)
+		{
+			background = QColor("#161025");
+			border = QColor("#473064");
 		}
 		painter.fillRect(bounds, background);
 		painter.setPen(border);
@@ -1074,6 +1229,7 @@ protected:
 		}
 		else
 		{
+			const bool singing = m_kind == NodePatternTriggers::Kind::Svs;
 			const qreal scale = std::max<qreal>(1.0, viewport.width() - 4);
 			const qreal origin = center - pos * scale;
 			const qreal midY = viewport.center().y();
@@ -1081,7 +1237,9 @@ protected:
 			const qsizetype count = m_waveform.size();
 			if (count > 0)
 			{
-				QPen wavePen(QColor("#f59e0b"));
+				QColor waveColor(singing ? "#b784f7" : "#f59e0b");
+				if (singing) { waveColor.setAlpha(68); }
+				QPen wavePen(waveColor);
 				wavePen.setCosmetic(true);
 				painter.setPen(wavePen);
 				for (qsizetype i = 0; i < count; ++i)
@@ -1089,8 +1247,19 @@ protected:
 					const qreal x = origin + ((static_cast<qreal>(i) + 0.5) / count) * scale;
 					if (x < viewport.left() || x > viewport.right()) { continue; }
 					const qreal peak = std::clamp(m_waveform.at(i), qreal(0), qreal(1));
+					if (singing && peak == 0) { continue; }
 					const qreal halfH = std::max<qreal>(1.0, peak * maxHalfHeight);
 					painter.drawLine(QPointF(x, midY - halfH), QPointF(x, midY + halfH));
+				}
+			}
+			if (singing)
+			{
+				for (const auto& note : m_notes)
+				{
+					const qreal x = origin + note.left() * scale;
+					const qreal y = viewport.top() + 5 + note.top() * (viewport.height() - 10);
+					const auto color = note.left() <= pos && pos < note.right() ? QColor("#eedaff") : QColor("#b784f7");
+					painter.fillRect(QRectF(x, y - 2, std::max<qreal>(2, note.width() * scale), 4), color);
 				}
 			}
 		}
@@ -1138,6 +1307,12 @@ public:
 			accent = "#f59e0b";
 			badgeText = QStringLiteral("AUDIO");
 		}
+		else if (item.kind == NodePatternTriggers::Kind::Svs)
+		{
+			cardBg = "#211631";
+			accent = "#b784f7";
+			badgeText = QStringLiteral("SVS");
+		}
 
 		setStyleSheet(QStringLiteral(
 			"QFrame#nodeWorkflowTriggerWallCard { background: %1; border: 1px solid %2; border-radius: 4px; }")
@@ -1178,11 +1353,21 @@ public:
 			: (item.kind == NodePatternTriggers::Kind::Step && !item.steps.isEmpty()
 					  ? QStringLiteral("Steps %1").arg(item.steps.size())
 					  : item.type);
-		auto* meta = new QLabel(metaText, this);
-		meta->setTextFormat(Qt::PlainText);
-		meta->setStyleSheet(QStringLiteral("color: #8ba3b8; font-size: 9px; background: transparent; border: none;"));
-		meta->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-		layout->addWidget(meta);
+		if (item.kind == NodePatternTriggers::Kind::Svs)
+		{
+			m_subtitle = new TriggerWallSubtitle(metaText, this);
+			m_subtitle->setLyrics(item.lyrics);
+			layout->addWidget(m_subtitle);
+		}
+		else
+		{
+			auto* meta = new QLabel(metaText, this);
+			meta->setTextFormat(Qt::PlainText);
+			meta->setStyleSheet(
+				QStringLiteral("color: #8ba3b8; font-size: 9px; background: transparent; border: none;"));
+			meta->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+			layout->addWidget(meta);
+		}
 
 		m_preview = new TriggerWallPreview(item, this);
 		layout->addWidget(m_preview);
@@ -1191,11 +1376,13 @@ public:
 	void updateDynamic(const TriggerWallItem& item)
 	{
 		if (m_bbtLabel->text() != item.timelinePosition) { m_bbtLabel->setText(item.timelinePosition); }
+		if (m_subtitle) { m_subtitle->setLyrics(item.lyrics); }
 		m_preview->updateMotion(item.previewPosition, item.playhead, item.fired);
 	}
 
 private:
 	QLabel* m_bbtLabel = nullptr;
+	TriggerWallSubtitle* m_subtitle = nullptr;
 	TriggerWallPreview* m_preview = nullptr;
 };
 
@@ -1404,6 +1591,7 @@ public:
 			QStringLiteral("#38bdf8"), bezel);
 		m_columns[2] = createColumn(QCoreApplication::translate("lmms::gui::MainWindow", "Audio"),
 			QStringLiteral("#f59e0b"), bezel);
+		m_columns[3] = createColumn(QStringLiteral("SVS"), QStringLiteral("#b784f7"), bezel);
 		for (const auto& col : m_columns)
 		{
 			bezelLayout->addWidget(col.frame, 1);
@@ -1417,7 +1605,7 @@ public:
 		constexpr int ChromeHeight = 188;
 		const int usableHeight = std::max(1, avail.height() - 80);
 		const int visibleRows = std::max(1, (usableHeight - ChromeHeight) / RowPitch);
-		const int dialogWidth = std::min(960, std::max(1, avail.width() - 60));
+		const int dialogWidth = std::min(1240, std::max(1, avail.width() - 60));
 		const int dialogHeight = std::min(ChromeHeight + visibleRows * RowPitch, usableHeight);
 		resize(dialogWidth, dialogHeight);
 	}
@@ -1428,16 +1616,13 @@ public:
 		const QString readout = QStringLiteral("BBT %1  ·  %2 BPM").arg(bbtText).arg(bpm);
 		if (m_playheadLabel->text() != readout) { m_playheadLabel->setText(readout); }
 
-		QList<TriggerWallItem> grouped[3];
+		QList<TriggerWallItem> grouped[ColumnCount];
 		for (const auto& item : rows)
 		{
-			const int idx = item.kind == NodePatternTriggers::Kind::Step ? 0
-				: item.kind == NodePatternTriggers::Kind::Note			 ? 1
-																		 : 2;
-			grouped[idx].append(item);
+			grouped[static_cast<int>(item.kind)].append(item);
 		}
 
-		for (int c = 0; c < 3; ++c)
+		for (int c = 0; c < ColumnCount; ++c)
 		{
 			updateColumn(m_columns[c], grouped[c]);
 		}
@@ -1655,7 +1840,8 @@ private:
 	QDoubleSpinBox* m_silenceThresholdSpin = nullptr;
 	QSpinBox* m_silenceHoldSpin = nullptr;
 	bool m_silenceSettingsDirty = false;
-	ColumnState m_columns[3];
+	static constexpr int ColumnCount = static_cast<int>(NodePatternTriggers::Kind::Svs) + 1;
+	ColumnState m_columns[ColumnCount];
 	std::function<void()> m_onHidden;
 	QHash<WaveformKey, QList<qreal>> m_waveformCache;
 	TriggerWallSilence m_silence;
@@ -1799,6 +1985,8 @@ void MainWindow::refreshGlobalTriggerMonitor()
 		const AudioBusHandle* bus = nullptr;
 		if (auto* instrument = dynamic_cast<InstrumentTrack*>(track)) { bus = instrument->audioBusHandle(); }
 		else if (auto* sample = dynamic_cast<SampleTrack*>(track)) { bus = sample->audioBusHandle(); }
+		auto* svsTrack = dynamic_cast<SVSTrack*>(track);
+		if (svsTrack) { bus = svsTrack->audioBusHandle(); }
 		if (m_globalTriggerMonitor->hidesTrigger(event, bus, now)) { continue; }
 
 		const auto clipLength = std::max(1, clip->length().getTicks());
@@ -1870,6 +2058,18 @@ void MainWindow::refreshGlobalTriggerMonitor()
 				item.waveform = m_globalTriggerMonitor->cachedWaveform(*sampleClip);
 				const auto length = std::max(1, sampleClip->sampleLength().getTicks());
 				item.previewPosition = std::clamp(qreal(clipTick) / length, 0.0, 1.0);
+				break;
+			}
+			case NodePatternTriggers::Kind::Svs: {
+				const auto* voiceClip = dynamic_cast<const SVSClip*>(clip);
+				if (!svsTrack || !voiceClip) { continue; }
+				item.type = QStringLiteral("SVS");
+				const auto& voice = svsTrack->voice().name;
+				item.detail = tr("%1 · Ch %2 · ")
+								  .arg(voice.isEmpty() ? track->name() : voice)
+								  .arg(svsTrack->mixerChannelModel()->value() + 1);
+				if (item.fromPattern) { clipTick -= clip->startTimeOffset().getTicks(); }
+				fillTriggerWallSvs(item, *voiceClip, clipTick, position.ticksPerBeat(meter));
 				break;
 			}
 		}
@@ -2387,7 +2587,9 @@ void MainWindow::showNodeWorkflow()
 					values.append(sample.isEmpty() ? clip->name() : sample);
 					break;
 				}
-			}
+				case TriggerKind::Svs:
+					continue;
+				}
 			DisplayRow row{patternLabel, type, values.join(QStringLiteral(" / "))};
 			row.kind = event.kind;
 			row.timelinePosition = timelinePosition;

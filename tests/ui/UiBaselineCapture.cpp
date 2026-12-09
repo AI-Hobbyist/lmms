@@ -411,6 +411,7 @@ private slots:
 			|| arguments.contains(QStringLiteral("nodeWorkflowImportedPatternAndAutomation"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowTriggerLcd"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowTriggerWall"))
+			|| arguments.contains(QStringLiteral("nodeWorkflowTriggerWallSvs"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowTriggerWallOrder"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowDnBTriggerLcd"))
 			|| arguments.contains(QStringLiteral("nodeWorkflowInstrumentLayers"))
@@ -2046,7 +2047,7 @@ private slots:
 		auto* dialog = window->findChild<QWidget*>("nodeWorkflowTriggerWallDialog");
 		QTRY_VERIFY(dialog && dialog->isVisible());
 		QCOMPARE(dialog->windowTitle(), QStringLiteral("Global Trigger Wall"));
-		QCOMPARE(dialog->findChildren<QWidget*>("nodeWorkflowTriggerWallColumn").size(), 3);
+		QCOMPARE(dialog->findChildren<QWidget*>("nodeWorkflowTriggerWallColumn").size(), 4);
 		QVERIFY(dialog->height() <= dialog->screen()->availableGeometry().height());
 		auto* silenceEnabled = dialog->findChild<QCheckBox*>("triggerWallSilenceEnabled");
 		auto* silenceThreshold = dialog->findChild<QDoubleSpinBox*>("triggerWallSilenceThreshold");
@@ -2118,6 +2119,85 @@ private slots:
 		QVERIFY(dialog->isVisible());
 		breadcrumb->linkActivated(QStringLiteral("root"));
 		QVERIFY(dialog->isVisible());
+		dialog->close();
+	}
+
+	void nodeWorkflowTriggerWallSvs()
+	{
+		auto* song = Engine::getSong();
+		song->setModified(false);
+		song->createNewProject();
+		auto* track = static_cast<SVSTrack*>(Track::create(Track::Type::SVS, song));
+		auto* clip = static_cast<SVSClip*>(track->createClip(TimePos{}));
+		track->bindVoice(QStringLiteral("org.lmms.svs.example"), QStringLiteral("full"));
+		QTRY_VERIFY_WITH_TIMEOUT(track->capabilitiesReady(), 15000);
+
+		QVector<svs::Note> notes;
+		for (int i = 0; i < 12; ++i)
+		{
+			auto& note = notes.emplaceBack();
+			note.id = QString::number(i);
+			note.tick = i * 12;
+			note.duration = 10;
+			note.pitch = 60 + i % 5;
+			note.lyric = i == 0 ? QStringLiteral("开头") : i == 11 ? QStringLiteral("尽头") : QStringLiteral("星光");
+		}
+		auto& nextPhrase = notes.emplaceBack();
+		nextPhrase.id = QStringLiteral("next");
+		nextPhrase.tick = 216;
+		nextPhrase.duration = 24;
+		nextPhrase.lyric = QStringLiteral("夜空");
+		clip->setNotes(notes);
+		clip->synthesize();
+		QTRY_VERIFY_WITH_TIMEOUT(clip->audio() && clip->audio()->complete, 25000);
+
+		auto* window = m_gui->mainWindow();
+		window->showGlobalTriggerMonitor();
+		auto* dialog = window->findChild<QWidget*>("nodeWorkflowTriggerWallDialog");
+		QTRY_VERIFY(dialog && dialog->isVisible());
+		auto* silence = dialog->findChild<QCheckBox*>("triggerWallSilenceEnabled");
+		QVERIFY(silence);
+		silence->setChecked(false);
+		auto* engine = Engine::audioEngine();
+		bool available = false;
+		engine->storeAudioDevice();
+		engine->setAudioDevice(new UiManualAudioDevice(available, engine), false);
+		const auto restoreAudio = qScopeGuard([song, engine] {
+			song->stop();
+			engine->renderNextPeriod();
+			engine->restoreAudioDevice();
+		});
+		QVERIFY(available);
+		song->playSong();
+		const auto seek = [&](tick_t tick) {
+			song->setPlayPos(tick, Song::PlayMode::Song);
+			return track->play(TimePos(tick), engine->framesPerPeriod(), 0);
+		};
+		QVERIFY(seek(3));
+		QTRY_VERIFY(dialog->findChild<QWidget*>("triggerWallSvsSubtitle"));
+		const auto subtitle = [dialog] {
+			const auto* caption = dialog->findChild<QWidget*>("triggerWallSvsSubtitle");
+			return caption ? caption->accessibleName() : QString{};
+		};
+		QVERIFY(subtitle().contains(QStringLiteral(" · Ch 1 · ")));
+		QCOMPARE(subtitle().count(QStringLiteral("星光")), 10);
+		QVERIFY(subtitle().endsWith(QStringLiteral("尽头")));
+		QVERIFY(!subtitle().contains(QStringLiteral("夜空")));
+		const auto* preview = dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview");
+		QVERIFY(preview && preview->findChildren<QLabel*>().isEmpty());
+		capture(dialog, "node-trigger-wall-svs-start");
+		constexpr tick_t scrollTick = 135;
+		QVERIFY(seek(scrollTick));
+		const auto previewPosition = [dialog] {
+			const auto* currentPreview = dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview");
+			return currentPreview ? currentPreview->property("previewPosition").toDouble() : 0.0;
+		};
+		QTRY_COMPARE(previewPosition(), qreal(scrollTick) / clip->length().getTicks());
+		capture(dialog, "node-trigger-wall-svs-scroll");
+		QVERIFY(seek(219));
+		QTRY_VERIFY(subtitle().endsWith(QStringLiteral("夜空")));
+		QVERIFY(!subtitle().contains(QStringLiteral("星光")));
+		capture(dialog, "node-trigger-wall-svs-next-phrase");
 		dialog->close();
 	}
 
