@@ -123,12 +123,14 @@ int wmain(int argc, wchar_t** argv)
 	CHECK(junction(alias, first + "/Dual.vst3"));
 	JunctionCleanup aliasCleanup{alias};
 	PluginCatalog::Configuration config{plugins + "/32/RemoteVstPlugin32.exe", plugins + "/RemoteVstPlugin64.exe",
-		helper32, helper64, directory.path() + "/cache/catalog.json", "test-host-1"};
+		helper32, helper64, directory.path() + "/cache/catalog.json", "lmms-vst-catalog-3"};
 	PluginCatalog catalog(config);
 	const std::vector<ScanRoot> roots{{directory.path() + "/missing"}, {first}, {first + "/sub"}, {second},
 		{directory.path() + "/disabled", {"vst2", "vst3"}, true, false}, {first.toUpper()},
 		{first + "/Dual.vst3/Contents/x86-win"}};
-	const auto fresh = catalog.scan(roots, {false, 2000});
+	auto legacyConfig = config;
+	legacyConfig.hostVersion += "/previous-build";
+	const auto fresh = PluginCatalog(legacyConfig).scan(roots, {false, 2000});
 	for (const auto& failure : fresh.failures)
 	{
 		std::cerr << "failure " << failure.path.toStdString() << " " << failure.operation.toStdString() << " "
@@ -165,6 +167,10 @@ int wmain(int argc, wchar_t** argv)
 			CHECK(entry.vendor == "LMMS tests" && entry.locator.version == "1");
 		}
 	}
+	PluginCatalog::Options startup;
+	startup.preferIndex = true;
+	const auto indexed = catalog.scan(roots, startup);
+	CHECK(indexed.cachedModules == fresh.modules && indexed.entries == fresh.entries && indexed.cacheError.isEmpty());
 	const auto cached = catalog.scan(roots, {false, 2000});
 	CHECK(cached.cachedModules == 9 && cached.entries == fresh.entries);
 	CHECK(!read(config.cacheFile).isEmpty() && read(config.cacheFile + ".failures.json").contains("records"));

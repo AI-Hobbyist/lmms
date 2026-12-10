@@ -10,7 +10,10 @@
 #include <QMap>
 #include <QSet>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <future>
+#include <mutex>
 
 namespace lmms::vsthost {
 namespace {
@@ -396,8 +399,11 @@ bool readDocument(const CatalogIo& io, const QString& path, const QString& versi
 		return expectedRoots == nullptr;
 	}
 	const auto object = reply.object.value("document").toObject();
+	const auto cacheVersion = object.value("host").toString();
+	const bool compatibleVersion = cacheVersion == version
+		|| (version == "lmms-vst-catalog-3" && cacheVersion.startsWith("lmms-vst-catalog-3/"));
 	if (reply.object.value("invalid").toBool(true) || !reply.object.value("document").isObject()
-		|| object.value("schema").toDouble() != 1 || object.value("host").toString() != version
+		|| object.value("schema").toDouble() != 1 || !compatibleVersion
 		|| !object.value("records").isArray() || object.value("records").toArray().size() > MaxModules)
 	{
 		error = "Catalog cache schema/host mismatch or invalid JSON: " + path;
@@ -743,28 +749,49 @@ CatalogReport PluginCatalog::scan(
 		quarantined = readFailures(io, m_configuration.cacheFile + ".failures.json", m_configuration.hostVersion);
 	}
 	std::vector<Module> successful;
-	std::size_t processed = 0;
-	for (auto& module : discovered)
+	struct ModuleScan
 	{
-		if (stop.stop_requested())
+		bool cached = false;
+		std::optional<CatalogFailure> failure;
+	};
+	std::mutex helperMutex;
+	QMap<QString, CatalogIo::Reply> helpers;
+	const auto inspectHelper = [&](const QString& helper) {
+		const std::lock_guard lock(helperMutex);
+		const auto existing = helpers.constFind(helper);
+		if (existing != helpers.cend())
 		{
-			break;
+			return existing.value();
 		}
+		const auto info = io.request({{"op", "pe"}, {"path", helper}, {"dll", false}});
+		if (info.error == Error::None)
+		{
+			helpers.insert(helper, info);
+		}
+		return info;
+	};
+
+	std::size_t processed = 0;
+	std::mutex progressMutex;
+	const auto publishScanProgress = [&](const Module& module, const QString& name,
+		std::uint32_t pluginsCompleted, std::uint32_t pluginsTotal) {
 		if (progress)
 		{
-			progress({module.path, processed, discovered.size(), {}});
+			const std::lock_guard lock(progressMutex);
+			progress({module.path, processed, discovered.size(), name, pluginsCompleted, pluginsTotal});
 		}
-		++processed;
+	};
+	const auto scanModule = [&](Module& module) -> ModuleScan {
+		publishScanProgress(module, {}, 0, 0);
 		CatalogFailure ioFailure;
 		module.fingerprint = fingerprint(io, module, ioFailure);
 		if (stop.stop_requested())
 		{
-			break;
+			return {};
 		}
 		if (module.fingerprint.size() != 32)
 		{
-			report.failures.push_back(ioFailure);
-			continue;
+			return {false, ioFailure};
 		}
 		const auto key = module.key();
 		const auto cachedModule = cache.constFind(key);
@@ -773,7 +800,7 @@ CatalogReport PluginCatalog::scan(
 		if (cached)
 		{
 			module.entries = cachedModule->entries;
-			++report.cachedModules;
+			return {true, {}};
 		}
 		else
 		{
@@ -782,8 +809,7 @@ CatalogReport PluginCatalog::scan(
 			{
 				auto skipped = *failure;
 				skipped.quarantined = true;
-				report.failures.push_back(std::move(skipped));
-				continue;
+				return {false, std::move(skipped)};
 			}
 			const bool x86 = module.architecture == Architecture::X86;
 			const auto helper = module.format == Format::Vst3
@@ -791,34 +817,29 @@ CatalogReport PluginCatalog::scan(
 				: (x86 ? m_configuration.vst2Helper32 : m_configuration.vst2Helper64);
 			if (helper.isEmpty())
 			{
-				report.failures.push_back({module.binary, "helper", Error::MissingHelper, 0, module.fingerprint});
-				continue;
+				return {false, CatalogFailure{module.binary, "helper", Error::MissingHelper, 0, module.fingerprint}};
 			}
-			const auto helperInfo = io.request({{"op", "pe"}, {"path", helper}, {"dll", false}});
+			const auto helperInfo = inspectHelper(helper);
 			if (helperInfo.error != Error::None)
 			{
-				report.failures.push_back(
-					{module.binary, "helper", helperInfo.error, helperInfo.nativeCode, module.fingerprint});
-				continue;
+				return {false,
+					CatalogFailure{module.binary, "helper", helperInfo.error, helperInfo.nativeCode, module.fingerprint}};
 			}
 			std::uint32_t helperArchitecture = 0;
 			if (!helperInfo.object.value("exists").isBool() || !helperInfo.object.value("valid").isBool()
 				|| !number(helperInfo.object.value("architecture"), helperArchitecture))
 			{
-				report.failures.push_back({module.binary, "helper", Error::InvalidMessage, 0, module.fingerprint});
-				continue;
+				return {false, CatalogFailure{module.binary, "helper", Error::InvalidMessage, 0, module.fingerprint}};
 			}
 			if (!helperInfo.object.value("exists").toBool())
 			{
-				report.failures.push_back({module.binary, "helper", Error::MissingHelper, 0, module.fingerprint});
-				continue;
+				return {false, CatalogFailure{module.binary, "helper", Error::MissingHelper, 0, module.fingerprint}};
 			}
 			if (!helperInfo.object.value("valid").toBool()
 				|| helperArchitecture != static_cast<unsigned>(module.architecture))
 			{
-				report.failures.push_back(
-					{module.binary, "helper", Error::UnsupportedArchitecture, 0, module.fingerprint});
-				continue;
+				return {false,
+					CatalogFailure{module.binary, "helper", Error::UnsupportedArchitecture, 0, module.fingerprint}};
 			}
 			Error error = Error::None;
 			ProcessSupervisor::Fault fault;
@@ -850,8 +871,8 @@ CatalogReport PluginCatalog::scan(
 				if (progress)
 				{
 					shellProgress = [&](std::string_view name, std::uint32_t completed, std::uint32_t total) {
-						progress({module.path, processed - 1, discovered.size(),
-							QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size())), completed, total});
+						publishScanProgress(module, QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size())),
+							completed, total);
 					};
 				}
 				const auto scan = scanVst2({helper.toStdWString(), {L"headless"}, options.timeoutMs},
@@ -877,27 +898,66 @@ CatalogReport PluginCatalog::scan(
 			}
 			if (stop.stop_requested())
 			{
-				break;
+				return {};
 			}
 			if (error != Error::None)
 			{
-				report.failures.push_back(
-					{module.binary, "native:" + QString::number(static_cast<unsigned>(fault.stage)), error,
-						fault.nativeCode, module.fingerprint});
-				continue;
+				const auto operation = "native:" + QString::number(static_cast<unsigned>(fault.stage));
+				return {false, CatalogFailure{module.binary, operation, error, fault.nativeCode, module.fingerprint}};
 			}
 			const auto verified = fingerprint(io, module, ioFailure);
 			if (verified.isEmpty())
 			{
-				report.failures.push_back(ioFailure);
-				continue;
+				return {false, ioFailure};
 			}
 			if (verified != module.fingerprint)
 			{
-				report.failures.push_back({module.binary, "replaced", Error::InvalidState, 0, module.fingerprint});
-				continue;
+				return {false, CatalogFailure{module.binary, "replaced", Error::InvalidState, 0, module.fingerprint}};
 			}
 		}
+		return {};
+	};
+
+	// Each scan opens a supervised helper process. Bound their number and keep
+	// preset writes and catalog publication on this thread in discovery order.
+	constexpr std::size_t MaxParallelScans = 3;
+	std::vector<ModuleScan> results(discovered.size());
+	std::atomic<std::size_t> nextModule{0};
+	std::vector<std::future<void>> workers;
+	const auto workerCount = std::min(MaxParallelScans, discovered.size());
+	workers.reserve(workerCount);
+	for (std::size_t worker = 0; worker < workerCount; ++worker)
+	{
+		workers.push_back(std::async(std::launch::async, [&] {
+			while (!stop.stop_requested())
+			{
+				const auto index = nextModule.fetch_add(1, std::memory_order_relaxed);
+				if (index >= discovered.size())
+				{
+					return;
+				}
+				results[index] = scanModule(discovered[index]);
+				const std::lock_guard lock(progressMutex);
+				++processed;
+			}
+		}));
+	}
+	for (auto& worker : workers)
+	{
+		worker.get();
+	}
+
+	for (std::size_t index = 0; index < discovered.size() && !stop.stop_requested(); ++index)
+	{
+		auto& module = discovered[index];
+		auto& result = results[index];
+		if (result.failure)
+		{
+			report.failures.push_back(std::move(*result.failure));
+			continue;
+		}
+		const bool cached = result.cached;
+		report.cachedModules += cached;
 		if (report.entries.size() + module.entries.size() > MaxEntries)
 		{
 			report.failures.push_back({module.path, "capacity", Error::InvalidMessage});
@@ -919,7 +979,7 @@ CatalogReport PluginCatalog::scan(
 				const auto publish = [&](ScanStage stage) {
 					if (progress)
 					{
-						progress({module.path, processed - 1, discovered.size(), entry.name,
+						progress({module.path, processed, discovered.size(), entry.name,
 							index, module.entries.size(), stage});
 					}
 				};

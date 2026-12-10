@@ -1,3 +1,11 @@
+## 全局触发大屏观察窗与 VST 目录扫描（2026-12-10）
+
+- 状态 `COMPLETED`。全局大屏观察窗按当前拍号换算，默认 2 小节，可设 1～32 小节。MIDI、步进、采样和 SVS 共用时间比例，播放线居中。采样与 SVS 波形用有符号最小值和最大值围成填充区域，SVS 保持半透明。
+- Windows VST 目录缓存使用稳定的兼容版本，接受同一目录格式的旧构建版本。增量扫描复用辅助程序的 PE 校验结果，最多并行探测 3 个模块，按发现顺序合并结果，预设串行写入。
+- `PASS` `buildtools/build.py --window` 以本机 PowerShell 7 完成 Release 编译。主程序 `build/Release/lmms.exe`，定向用例的开发插件位于 `build/Release/plugins`。`PASS` VST 原生目录功能测试和原生 Qt 大屏定向测试（4 项通过、0 失败，含初始化和收尾）。原生截图位于 `build/ui-baseline/node-trigger-wall-svs-*.png`。正式插件库扫描耗时及实际安装为 `MANUAL/PENDING`。生命周期测试 `SKIPPED（用户禁止）`。
+- `PASS` `build/packages/lmms-trigger-wall-vst-catalog-win64.exe`，SHA256 `3067F0572BC6FD1C0EE2823ECA35B93C9DF6157361EF15D810D4BF97B82F146D`。核验固定目标 `D:\Program Files\LMMS`、5 项负载及 3286 个既有主程序导出。未执行安装。
+- 改动涉及 `Engine.cpp`、`MainWindow.cpp`、`PluginCatalog.cpp`、四份语言资源及原生测试。日志 `build/trigger-wall-vst-build-final-console.log`、`build/trigger-wall-vst-catalog-native.log`、`build/trigger-wall-vst-ui-native-final.log`、`build/trigger-wall-vst-package.log`。分支 `dev`，本节随阶段提交。原有未提交交接内容和未跟踪文件保留。无可用的可靠额度读数。
+
 ## 全局触发大屏 SVS（2026-12-09）
 
 - 状态 `COMPLETED`。设计画板是 Penpot「LMMS → 节拍触发大屏」中的「Song Editor — 节拍触发大屏 (4栏含SVS)」，ID `90f0ed91-2369-8000-8009-120f7a805bc6`。

@@ -11653,6 +11653,10 @@ LMMS에 대한 문서는 http://lmms.sf.net/wiki를 방문하세요.</translatio
         <translation>전역 트리거 월</translation>
     </message>
     <message>
+        <source>Preview bars</source>
+        <translation>미리보기 마디 수</translation>
+    </message>
+    <message>
         <source>Hide quiet triggers</source>
         <translation>무음 트리거 숨기기</translation>
     </message>

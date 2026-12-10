@@ -2156,7 +2156,9 @@ private slots:
 		auto* dialog = window->findChild<QWidget*>("nodeWorkflowTriggerWallDialog");
 		QTRY_VERIFY(dialog && dialog->isVisible());
 		auto* silence = dialog->findChild<QCheckBox*>("triggerWallSilenceEnabled");
-		QVERIFY(silence);
+		auto* previewBars = dialog->findChild<QSpinBox*>("triggerWallPreviewBars");
+		QVERIFY(silence && previewBars);
+		QCOMPARE(previewBars->value(), 2);
 		silence->setChecked(false);
 		auto* engine = Engine::audioEngine();
 		bool available = false;
@@ -2185,7 +2187,15 @@ private slots:
 		QVERIFY(!subtitle().contains(QStringLiteral("夜空")));
 		const auto* preview = dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview");
 		QVERIFY(preview && preview->findChildren<QLabel*>().isEmpty());
+		QCOMPARE(preview->property("previewWindowTicks").toDouble(), qreal(2 * TimePos::ticksPerBar()));
 		capture(dialog, "node-trigger-wall-svs-start");
+		previewBars->setValue(1);
+		const auto previewWindowTicks = [dialog] {
+			const auto* currentPreview = dialog->findChild<QWidget*>("nodeWorkflowTriggerWallPreview");
+			return currentPreview ? currentPreview->property("previewWindowTicks").toDouble() : 0.0;
+		};
+		QTRY_COMPARE(previewWindowTicks(), qreal(TimePos::ticksPerBar()));
+		previewBars->setValue(2);
 		constexpr tick_t scrollTick = 135;
 		QVERIFY(seek(scrollTick));
 		const auto previewPosition = [dialog] {

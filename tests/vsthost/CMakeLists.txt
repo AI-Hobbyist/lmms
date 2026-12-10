@@ -121,13 +121,13 @@ if(WIN32 AND TARGET Vst2CompatibilityTest)
 				"${CMAKE_BINARY_DIR}/plugins/RemoteVstHost64.exe"
 				"${CMAKE_BINARY_DIR}/vst-host/x64/$<CONFIG>/Vst3Factory.vst3")
 		set_tests_properties(CatalogIo PROPERTIES LABELS "vsthost;catalog;filesystem;faults" TIMEOUT 60)
-		add_executable(PluginCatalogTest PluginCatalogTest.cpp ../../src/vsthost/PluginCatalog.cpp
-										 ../../src/vsthost/CatalogJobs.cpp ../../src/vsthost/CatalogIo.cpp)
+		add_executable(PluginCatalogTest PluginCatalogTest.cpp)
 		target_compile_features(PluginCatalogTest PRIVATE cxx_std_20)
 		target_compile_definitions(PluginCatalogTest PRIVATE LMMS_STATIC_DEFINE NOMINMAX)
 		target_include_directories(PluginCatalogTest PRIVATE ../../include "${CMAKE_BINARY_DIR}/src"
 															 "${CMAKE_BINARY_DIR}")
-		target_link_libraries(PluginCatalogTest PRIVATE Qt6::Core bcrypt)
+		target_static_libraries(PluginCatalogTest PRIVATE lmmsobjs)
+		target_link_libraries(PluginCatalogTest PRIVATE ${QT_LIBRARIES} bcrypt)
 		add_dependencies(
 			PluginCatalogTest
 			RemoteCatalogIo

@@ -11653,6 +11653,10 @@ Please visit http://lmms.sf.net/wiki for documentation on LMMS.</source>
         <translation>グローバルトリガーウォール</translation>
     </message>
     <message>
+        <source>Preview bars</source>
+        <translation>プレビュー小節数</translation>
+    </message>
+    <message>
         <source>Hide quiet triggers</source>
         <translation>無音トリガーを非表示</translation>
     </message>

@@ -978,7 +978,9 @@ struct TriggerWallItem
 	bool fired = false;
 	QList<QRectF> notes;
 	qreal previewPosition = 0;
-	QList<qreal> waveform;
+	qreal previewTicks = 1;
+	qreal windowTicks = 1;
+	QList<QPointF> waveform;
 	TriggerWallLyrics lyrics;
 	bool fromPattern = false;
 	qsizetype trackOrder = 0;
@@ -988,7 +990,8 @@ struct TriggerWallItem
 	bool matchesStructure(const TriggerWallItem& other) const
 	{
 		return kind == other.kind && pattern == other.pattern && type == other.type && detail == other.detail
-			&& steps == other.steps && notes == other.notes && waveform == other.waveform;
+			&& steps == other.steps && notes == other.notes && waveform == other.waveform
+			&& previewTicks == other.previewTicks && windowTicks == other.windowTicks;
 	}
 };
 
@@ -997,11 +1000,12 @@ void fillTriggerWallSvs(TriggerWallItem& item, const SVSClip& clip, double tick,
 	const double begin = -clip.startTimeOffset().getTicks();
 	const double length = std::max(1, clip.length().getTicks());
 	const double end = begin + length;
+	item.previewTicks = length;
 	item.previewPosition = std::clamp((tick - begin) / length, 0.0, 1.0);
 
 	if (const auto audio = clip.audio())
 	{
-		constexpr int Bins = 64;
+		constexpr int Bins = 256;
 		const auto frames = static_cast<double>(audio->samples.size() / 2);
 		item.waveform.reserve(Bins);
 		for (int i = 0; i < Bins; ++i)
@@ -1014,7 +1018,7 @@ void fillTriggerWallSvs(TriggerWallItem& item, const SVSClip& clip, double tick,
 			const auto first = static_cast<std::size_t>(frameAt(i));
 			const auto last = static_cast<std::size_t>(std::ceil(frameAt(i + 1)));
 			const auto peak = audio->waveform.peak(first, last);
-			item.waveform.append(std::max(-peak.minimum, peak.maximum));
+			item.waveform.append(QPointF(peak.minimum, peak.maximum));
 		}
 	}
 
@@ -1139,12 +1143,15 @@ public:
 		, m_steps(item.steps)
 		, m_notes(item.notes)
 		, m_waveform(item.waveform)
+		, m_previewTicks(item.previewTicks)
+		, m_windowTicks(item.windowTicks)
 		, m_playhead(item.playhead)
 		, m_fired(item.fired)
 		, m_previewPosition(item.previewPosition)
 	{
 		setObjectName("nodeWorkflowTriggerWallPreview");
 		setProperty("previewPosition", item.previewPosition);
+		setProperty("previewWindowTicks", m_windowTicks);
 		setFixedHeight(28);
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	}
@@ -1190,24 +1197,24 @@ protected:
 
 		const int center = viewport.center().x();
 		const qreal pos = std::clamp(m_previewPosition, qreal(0), qreal(1));
+		const qreal scale = viewport.width() * m_previewTicks / m_windowTicks;
+		const qreal origin = center - pos * scale;
 
 		if (m_kind == NodePatternTriggers::Kind::Step)
 		{
-			constexpr int StepPitch = 12;
-			constexpr int CellWidth = 9;
-			const qreal totalWidth = static_cast<qreal>(m_steps.size()) * StepPitch;
-			const qreal origin = center - pos * totalWidth;
+			const qreal stepPitch = scale / m_steps.size();
+			const qreal cellWidth = stepPitch * 0.75;
 			const int cellTop = viewport.top() + 7;
 			const int cellHeight = std::max(8, viewport.height() - 12);
 			for (qsizetype i = 0; i < m_steps.size(); ++i)
 			{
-				const int x = static_cast<int>(std::lround(origin + i * StepPitch));
-				if (x + CellWidth < viewport.left() || x > viewport.right()) { continue; }
+				const qreal x = origin + i * stepPitch;
+				if (x + cellWidth < viewport.left() || x > viewport.right()) { continue; }
 				const bool active = m_steps.at(i);
 				const bool selected = static_cast<int>(i) == m_playhead;
 				painter.setPen(selected ? QColor("#E9D88A") : QColor("#2b5241"));
 				painter.setBrush(active || (selected && m_fired) ? QColor("#2ee59d") : QColor("#18352a"));
-				painter.drawRoundedRect(QRect(x, cellTop, CellWidth, cellHeight), 1, 1);
+				painter.drawRoundedRect(QRectF(x, cellTop, cellWidth, cellHeight), 1, 1);
 			}
 		}
 		else if (m_kind == NodePatternTriggers::Kind::Note)
@@ -1216,8 +1223,6 @@ protected:
 			notePen.setCosmetic(true);
 			notePen.setWidthF(2.0);
 			painter.setPen(notePen);
-			const qreal scale = std::max<qreal>(1.0, viewport.width() - 4);
-			const qreal origin = center - pos * scale;
 			for (const auto& note : m_notes)
 			{
 				const qreal y = viewport.top() + 4 + note.center().y() * (viewport.height() - 8);
@@ -1230,8 +1235,6 @@ protected:
 		else
 		{
 			const bool singing = m_kind == NodePatternTriggers::Kind::Svs;
-			const qreal scale = std::max<qreal>(1.0, viewport.width() - 4);
-			const qreal origin = center - pos * scale;
 			const qreal midY = viewport.center().y();
 			const qreal maxHalfHeight = std::max<qreal>(2.0, (viewport.height() - 6) * 0.5);
 			const qsizetype count = m_waveform.size();
@@ -1239,18 +1242,25 @@ protected:
 			{
 				QColor waveColor(singing ? "#b784f7" : "#f59e0b");
 				if (singing) { waveColor.setAlpha(68); }
-				QPen wavePen(waveColor);
-				wavePen.setCosmetic(true);
-				painter.setPen(wavePen);
+				const qreal binWidth = scale / count;
+				const auto yFor = [midY, maxHalfHeight](qreal amplitude) {
+					return midY - std::clamp(amplitude, qreal(-1), qreal(1)) * maxHalfHeight;
+				};
+				QPolygonF envelope;
+				envelope.reserve(4 * count);
 				for (qsizetype i = 0; i < count; ++i)
 				{
-					const qreal x = origin + ((static_cast<qreal>(i) + 0.5) / count) * scale;
-					if (x < viewport.left() || x > viewport.right()) { continue; }
-					const qreal peak = std::clamp(m_waveform.at(i), qreal(0), qreal(1));
-					if (singing && peak == 0) { continue; }
-					const qreal halfH = std::max<qreal>(1.0, peak * maxHalfHeight);
-					painter.drawLine(QPointF(x, midY - halfH), QPointF(x, midY + halfH));
+					const qreal y = yFor(m_waveform.at(i).y());
+					envelope << QPointF(origin + i * binWidth, y) << QPointF(origin + (i + 1) * binWidth, y);
 				}
+				for (qsizetype i = count; i > 0; --i)
+				{
+					const qreal y = yFor(m_waveform.at(i - 1).x());
+					envelope << QPointF(origin + i * binWidth, y) << QPointF(origin + (i - 1) * binWidth, y);
+				}
+				painter.setPen(Qt::NoPen);
+				painter.setBrush(waveColor);
+				painter.drawPolygon(envelope);
 			}
 			if (singing)
 			{
@@ -1276,7 +1286,9 @@ private:
 	NodePatternTriggers::Kind m_kind;
 	QList<bool> m_steps;
 	QList<QRectF> m_notes;
-	QList<qreal> m_waveform;
+	QList<QPointF> m_waveform;
+	qreal m_previewTicks;
+	qreal m_windowTicks;
 	int m_playhead = -1;
 	bool m_fired = false;
 	qreal m_previewPosition = 0;
@@ -1520,10 +1532,26 @@ public:
 		holdLabel->setBuddy(m_silenceHoldSpin);
 		controlsLayout->addWidget(holdLabel);
 		controlsLayout->addWidget(m_silenceHoldSpin);
+		const auto previewBarsText = QCoreApplication::translate("lmms::gui::MainWindow", "Preview bars");
+		auto* previewBarsLabel = new QLabel(previewBarsText, controlsBar);
+		m_previewBars = new QSpinBox(controlsBar);
+		m_previewBars->setObjectName(QStringLiteral("triggerWallPreviewBars"));
+		m_previewBars->setAccessibleName(previewBarsText);
+		m_previewBars->setRange(1, 32);
+		previewBarsLabel->setBuddy(m_previewBars);
+		controlsLayout->addWidget(previewBarsLabel);
+		controlsLayout->addWidget(m_previewBars);
 		controlsLayout->addStretch();
 		rootLayout->addWidget(controlsBar);
 
 		auto* config = ConfigManager::inst();
+		bool validPreviewBars = false;
+		const int savedPreviewBars = config->value("ui", "triggerwallpreviewbars").toInt(&validPreviewBars);
+		m_previewBars->setValue(validPreviewBars && savedPreviewBars > 0 ? savedPreviewBars : 2);
+		connect(m_previewBars, &QSpinBox::valueChanged, this, [config, this](int value) {
+			config->setValue("ui", "triggerwallpreviewbars", QString::number(value));
+			m_silenceSettingsDirty = true;
+		});
 		bool validEnabled = false;
 		const QString savedEnabled = config->value("ui", "triggerwallsilenceenabled");
 		const int savedEnabledInt = savedEnabled.toInt(&validEnabled);
@@ -1653,7 +1681,9 @@ public:
 		std::erase_if(m_silenceObservations, [now](const auto& entry) { return entry.second.seenAt != now; });
 	}
 
-	QList<qreal> cachedWaveform(SampleClip& sampleClip)
+	int previewBars() const { return m_previewBars->value(); }
+
+	QList<QPointF> cachedWaveform(SampleClip& sampleClip)
 	{
 		const auto& sample = sampleClip.sample();
 		const auto buffer = sample.buffer();
@@ -1667,22 +1697,23 @@ public:
 			return it.value();
 		}
 		const auto frames = buffer->size();
-		const auto bins = std::min<std::size_t>(64, frames);
+		const auto bins = std::min<std::size_t>(256, frames);
 		const bool reversed = sample.reversed();
-		QList<qreal> waveform;
+		QList<QPointF> waveform;
 		waveform.reserve(static_cast<qsizetype>(bins));
 		for (std::size_t bin = 0; bin < bins; ++bin)
 		{
 			const auto begin = bin * frames / bins;
 			const auto end = (bin + 1) * frames / bins;
-			const auto stride = std::max<std::size_t>(1, (end - begin) / 16);
-			qreal peak = 0;
-			for (auto frame = begin; frame < end; frame += stride)
+			qreal minimum = 1;
+			qreal maximum = -1;
+			for (auto frame = begin; frame < end; ++frame)
 			{
 				const auto& value = buffer->data()[reversed ? frames - 1 - frame : frame];
-				peak = std::max({peak, qreal(std::abs(value[0])), qreal(std::abs(value[1]))});
+				minimum = std::min({minimum, qreal(value[0]), qreal(value[1])});
+				maximum = std::max({maximum, qreal(value[0]), qreal(value[1])});
 			}
-			waveform.append(std::min(peak, qreal(1)));
+			waveform.append(QPointF(minimum, maximum));
 		}
 		m_waveformCache.insert(key, waveform);
 		return waveform;
@@ -1839,11 +1870,12 @@ private:
 	QCheckBox* m_silenceEnabledCheck = nullptr;
 	QDoubleSpinBox* m_silenceThresholdSpin = nullptr;
 	QSpinBox* m_silenceHoldSpin = nullptr;
+	QSpinBox* m_previewBars = nullptr;
 	bool m_silenceSettingsDirty = false;
 	static constexpr int ColumnCount = static_cast<int>(NodePatternTriggers::Kind::Svs) + 1;
 	ColumnState m_columns[ColumnCount];
 	std::function<void()> m_onHidden;
-	QHash<WaveformKey, QList<qreal>> m_waveformCache;
+	QHash<WaveformKey, QList<QPointF>> m_waveformCache;
 	TriggerWallSilence m_silence;
 	using TriggerKey = std::tuple<const Track*, const Clip*, int, NodePatternTriggers::Kind>;
 	struct SilenceObservation
@@ -1926,6 +1958,7 @@ void MainWindow::refreshGlobalTriggerMonitor()
 		QString label;
 		tick_t clipTick = 0;
 		TriggerWallItem item;
+		item.windowTicks = m_globalTriggerMonitor->previewBars() * TimePos::ticksPerBar(meter);
 		item.fromPattern = !event.songClip;
 
 		if (item.fromPattern)
@@ -2012,6 +2045,7 @@ void MainWindow::refreshGlobalTriggerMonitor()
 				item.playhead = NodePatternTriggers::stepIndex(event.tick);
 				item.fired = event.notes.test(0);
 				const auto stepLength = TimePos::stepPosition(midiClip->steps()).getTicks();
+				item.previewTicks = std::max(1, stepLength);
 				item.previewPosition = std::clamp(qreal(clipTick) / std::max(1, stepLength), 0.0, 1.0);
 				break;
 			}
@@ -2042,6 +2076,7 @@ void MainWindow::refreshGlobalTriggerMonitor()
 				}
 				item.detail = values.join(QStringLiteral(" / "));
 				item.notes = MidiClipView::notePreviewGeometry(*midiClip);
+				item.previewTicks = clipLength;
 				item.previewPosition = std::clamp(qreal(clipTick) / clipLength, 0.0, 1.0);
 				break;
 			}
@@ -2057,6 +2092,7 @@ void MainWindow::refreshGlobalTriggerMonitor()
 				item.detail = sample.isEmpty() ? sampleClip->name() : sample;
 				item.waveform = m_globalTriggerMonitor->cachedWaveform(*sampleClip);
 				const auto length = std::max(1, sampleClip->sampleLength().getTicks());
+				item.previewTicks = length;
 				item.previewPosition = std::clamp(qreal(clipTick) / length, 0.0, 1.0);
 				break;
 			}

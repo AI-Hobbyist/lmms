@@ -11693,6 +11693,10 @@ Please visit http://lmms.sf.net/wiki for documentation on LMMS.</source>
         <translation>全局触发大屏</translation>
     </message>
     <message>
+        <source>Preview bars</source>
+        <translation>预览小节数</translation>
+    </message>
+    <message>
         <source>Hide quiet triggers</source>
         <translation>隐藏静音触发器</translation>
     </message>

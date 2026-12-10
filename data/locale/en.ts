@@ -11630,6 +11630,10 @@ Please visit http://lmms.sf.net/wiki for documentation on LMMS.</source>
         <translation>Global Trigger Wall</translation>
     </message>
     <message>
+        <source>Preview bars</source>
+        <translation>Preview bars</translation>
+    </message>
+    <message>
         <source>Hide quiet triggers</source>
         <translation>Hide quiet triggers</translation>
     </message>
