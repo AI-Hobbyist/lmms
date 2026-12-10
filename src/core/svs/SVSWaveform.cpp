@@ -1,24 +1,44 @@
 #include "SVSWaveform.h"
 #include <algorithm>
+
+#include "SampleFrame.h"
+
 namespace lmms::svs {
 void Waveform::build(const std::vector<float>& stereo)
 {
+	buildPeaks(stereo.size() / 2, [&](std::size_t frame) {
+		return WaveformPeak{std::min(stereo[frame * 2], stereo[frame * 2 + 1]),
+			std::max(stereo[frame * 2], stereo[frame * 2 + 1])};
+	});
+}
+
+void Waveform::buildSampleFrames(std::span<const SampleFrame> stereo)
+{
+	buildPeaks(stereo.size(), [&](std::size_t frame) {
+		return WaveformPeak{std::min(stereo[frame].left(), stereo[frame].right()),
+			std::max(stereo[frame].left(), stereo[frame].right())};
+	});
+}
+
+template<typename FrameAt>
+void Waveform::buildPeaks(std::size_t frames, FrameAt frameAt)
+{
 	m_levels.clear();
-	if (stereo.empty())
-		return;
+	if (frames == 0) { return; }
 	auto& base = m_levels.emplace_back();
-	base.resize((stereo.size() / 2 + 63) / 64);
-	for (std::size_t frame = 0; frame < stereo.size() / 2; ++frame)
+	base.resize((frames + 63) / 64);
+	for (std::size_t frame = 0; frame < frames; ++frame)
 	{
 		auto& peak = base[frame / 64];
-		const auto low = std::min(stereo[frame * 2], stereo[frame * 2 + 1]),
-				   high = std::max(stereo[frame * 2], stereo[frame * 2 + 1]);
+		const auto value = frameAt(frame);
 		if (frame % 64 == 0)
-			peak = {low, high};
+		{
+			peak = value;
+		}
 		else
 		{
-			peak.minimum = std::min(peak.minimum, low);
-			peak.maximum = std::max(peak.maximum, high);
+			peak.minimum = std::min(peak.minimum, value.minimum);
+			peak.maximum = std::max(peak.maximum, value.maximum);
 		}
 	}
 	while (m_levels.back().size() > 1)

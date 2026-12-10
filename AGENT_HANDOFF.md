@@ -1,3 +1,10 @@
+## 全局触发大屏波形轮廓（2026-12-10）
+
+- 状态 `COMPLETED`。根据参考截图，按观察窗的可见像素列从缓存查询正负峰值，连续连接上下轮廓并填充。采样轨使用橙色，SVS 使用半透明背景波形，采样反向播放与 SVS 时间映射都参与取样。
+- `PASS` Windows Release 弹窗编译，主程序 `build/Release/lmms.exe`。原生 Qt 大屏测试 4 项通过、0 失败（含初始化与收尾）。已检查原生窗口截图 `build/ui-baseline/node-trigger-wall-svs-next-phrase.png` 中的采样与 SVS 波形。生命周期测试 `SKIPPED（用户禁止）`。
+- `PASS` 自解压增量包 `build/packages/lmms-trigger-wall-waveform-win64.exe`，SHA256 `DADD703557623EFA0B324D056AD7C44103AB95512806DD614486542E85E60923`。`VerifyOnly` 核验固定路径 `D:\Program Files\LMMS` 和 5 项负载，保留 3286 个已安装导出。未安装。
+- 修改 `include/SVSWaveform.h`、`src/core/svs/SVSWaveform.cpp`、`src/gui/MainWindow.cpp` 与定向 UI 测试。日志在 `build/trigger-wall-waveform-{build-console,ui-native,package}.log`。分支 `dev`，本节随阶段提交，保留工作区原有改动。无可用的可靠额度读数。
+
 ## 全局触发大屏观察窗与 VST 目录扫描（2026-12-10）
 
 - 状态 `COMPLETED`。全局大屏观察窗按当前拍号换算，默认 2 小节，可设 1～32 小节。MIDI、步进、采样和 SVS 共用时间比例，播放线居中。采样与 SVS 波形用有符号最小值和最大值围成填充区域，SVS 保持半透明。

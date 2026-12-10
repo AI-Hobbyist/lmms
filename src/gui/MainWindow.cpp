@@ -966,6 +966,39 @@ struct TriggerWallLyrics
 	bool operator==(const TriggerWallLyrics&) const = default;
 };
 
+struct TriggerWallWaveform
+{
+	std::shared_ptr<const svs::Audio> svsAudio;
+	std::shared_ptr<const svs::Waveform> samplePeaks;
+	std::size_t sampleFrames = 0;
+	qreal svsStartTick = 0;
+	bool reversed = false;
+
+	bool operator==(const TriggerWallWaveform&) const = default;
+
+	svs::WaveformPeak peak(qreal first, qreal end, qreal duration) const
+	{
+		if (svsAudio)
+		{
+			const auto frames = static_cast<qreal>(svsAudio->samples.size() / 2);
+			const auto frameAt = [&](qreal fraction) {
+				const qreal tick = svsStartTick + duration * fraction;
+				return std::clamp(svsAudio->mapping.samplePosition(tick, svsAudio->startTick, svsAudio->rate),
+					qreal(0), frames);
+			};
+			return svsAudio->waveform.peak(static_cast<std::size_t>(frameAt(first)),
+				static_cast<std::size_t>(std::ceil(frameAt(end))));
+		}
+		const auto startFrame = static_cast<std::size_t>(first * sampleFrames);
+		const auto endFrame = static_cast<std::size_t>(std::ceil(end * sampleFrames));
+		if (reversed)
+		{
+			return samplePeaks->peak(sampleFrames - endFrame, sampleFrames - startFrame);
+		}
+		return samplePeaks->peak(startFrame, endFrame);
+	}
+};
+
 struct TriggerWallItem
 {
 	NodePatternTriggers::Kind kind = NodePatternTriggers::Kind::Step;
@@ -980,7 +1013,7 @@ struct TriggerWallItem
 	qreal previewPosition = 0;
 	qreal previewTicks = 1;
 	qreal windowTicks = 1;
-	QList<QPointF> waveform;
+	TriggerWallWaveform waveform;
 	TriggerWallLyrics lyrics;
 	bool fromPattern = false;
 	qsizetype trackOrder = 0;
@@ -1003,24 +1036,8 @@ void fillTriggerWallSvs(TriggerWallItem& item, const SVSClip& clip, double tick,
 	item.previewTicks = length;
 	item.previewPosition = std::clamp((tick - begin) / length, 0.0, 1.0);
 
-	if (const auto audio = clip.audio())
-	{
-		constexpr int Bins = 256;
-		const auto frames = static_cast<double>(audio->samples.size() / 2);
-		item.waveform.reserve(Bins);
-		for (int i = 0; i < Bins; ++i)
-		{
-			const auto frameAt = [&](int bin) {
-				return std::clamp(
-					audio->mapping.samplePosition(begin + length * bin / Bins, audio->startTick, audio->rate), 0.0,
-					frames);
-			};
-			const auto first = static_cast<std::size_t>(frameAt(i));
-			const auto last = static_cast<std::size_t>(std::ceil(frameAt(i + 1)));
-			const auto peak = audio->waveform.peak(first, last);
-			item.waveform.append(QPointF(peak.minimum, peak.maximum));
-		}
-	}
+	item.waveform.svsAudio = clip.audio();
+	item.waveform.svsStartTick = begin;
 
 	QList<const svs::Note*> notes;
 	for (const auto& note : clip.notes())
@@ -1237,30 +1254,46 @@ protected:
 			const bool singing = m_kind == NodePatternTriggers::Kind::Svs;
 			const qreal midY = viewport.center().y();
 			const qreal maxHalfHeight = std::max<qreal>(2.0, (viewport.height() - 6) * 0.5);
-			const qsizetype count = m_waveform.size();
-			if (count > 0)
+			const qreal beginX = std::max<qreal>(viewport.left(), origin);
+			const qreal endX = std::min<qreal>(viewport.right() + 1, origin + scale);
+			if ((m_waveform.samplePeaks || m_waveform.svsAudio) && endX > beginX)
 			{
 				QColor waveColor(singing ? "#b784f7" : "#f59e0b");
 				if (singing) { waveColor.setAlpha(68); }
-				const qreal binWidth = scale / count;
-				const auto yFor = [midY, maxHalfHeight](qreal amplitude) {
-					return midY - std::clamp(amplitude, qreal(-1), qreal(1)) * maxHalfHeight;
-				};
+				const int firstPixel = static_cast<int>(std::floor(beginX));
+				const int endPixel = static_cast<int>(std::ceil(endX));
+				QPolygonF lower;
+				lower.reserve(endPixel - firstPixel + 2);
 				QPolygonF envelope;
-				envelope.reserve(4 * count);
-				for (qsizetype i = 0; i < count; ++i)
+				envelope.reserve(2 * (endPixel - firstPixel + 2));
+				const qreal centerLine = singing ? 0 : 0.5;
+				for (int pixel = firstPixel; pixel < endPixel; ++pixel)
 				{
-					const qreal y = yFor(m_waveform.at(i).y());
-					envelope << QPointF(origin + i * binWidth, y) << QPointF(origin + (i + 1) * binWidth, y);
+					const qreal left = std::max<qreal>(pixel, beginX);
+					const qreal right = std::min<qreal>(pixel + 1, endX);
+					const qreal first = std::clamp((left - origin) / scale, qreal(0), qreal(1));
+					const qreal end = std::clamp((right - origin) / scale, first, qreal(1));
+					const auto peak = m_waveform.peak(first, end, m_previewTicks);
+					const qreal x = (left + right) * 0.5;
+					const qreal upperY = midY - std::max(centerLine, std::clamp(peak.maximum, 0.f, 1.f) * maxHalfHeight);
+					const qreal lowerY = midY + std::max(centerLine, std::clamp(-peak.minimum, 0.f, 1.f) * maxHalfHeight);
+					envelope.append(QPointF(x, upperY));
+					lower.append(QPointF(x, lowerY));
 				}
-				for (qsizetype i = count; i > 0; --i)
+				envelope.prepend(QPointF(beginX, envelope.front().y()));
+				envelope.append(QPointF(endX, envelope.back().y()));
+				envelope.append(QPointF(endX, lower.back().y()));
+				for (auto peak = lower.crbegin(); peak != lower.crend(); ++peak)
 				{
-					const qreal y = yFor(m_waveform.at(i - 1).x());
-					envelope << QPointF(origin + i * binWidth, y) << QPointF(origin + (i - 1) * binWidth, y);
+					envelope.append(*peak);
 				}
+				envelope.append(QPointF(beginX, lower.front().y()));
+				painter.save();
+				painter.setRenderHint(QPainter::Antialiasing);
 				painter.setPen(Qt::NoPen);
 				painter.setBrush(waveColor);
 				painter.drawPolygon(envelope);
+				painter.restore();
 			}
 			if (singing)
 			{
@@ -1286,7 +1319,7 @@ private:
 	NodePatternTriggers::Kind m_kind;
 	QList<bool> m_steps;
 	QList<QRectF> m_notes;
-	QList<QPointF> m_waveform;
+	TriggerWallWaveform m_waveform;
 	qreal m_previewTicks;
 	qreal m_windowTicks;
 	int m_playhead = -1;
@@ -1683,7 +1716,7 @@ public:
 
 	int previewBars() const { return m_previewBars->value(); }
 
-	QList<QPointF> cachedWaveform(SampleClip& sampleClip)
+	TriggerWallWaveform cachedWaveform(SampleClip& sampleClip)
 	{
 		const auto& sample = sampleClip.sample();
 		const auto buffer = sample.buffer();
@@ -1691,32 +1724,14 @@ public:
 		{
 			return {};
 		}
-		const WaveformKey key{buffer.get(), buffer->size(), sample.reversed()};
-		if (const auto it = m_waveformCache.constFind(key); it != m_waveformCache.cend())
+		auto& cached = m_waveformCache[buffer.get()];
+		if (cached.buffer.lock() != buffer)
 		{
-			return it.value();
+			auto peaks = std::make_shared<svs::Waveform>();
+			peaks->buildSampleFrames({buffer->data(), buffer->size()});
+			cached = {buffer, std::move(peaks)};
 		}
-		const auto frames = buffer->size();
-		const auto bins = std::min<std::size_t>(256, frames);
-		const bool reversed = sample.reversed();
-		QList<QPointF> waveform;
-		waveform.reserve(static_cast<qsizetype>(bins));
-		for (std::size_t bin = 0; bin < bins; ++bin)
-		{
-			const auto begin = bin * frames / bins;
-			const auto end = (bin + 1) * frames / bins;
-			qreal minimum = 1;
-			qreal maximum = -1;
-			for (auto frame = begin; frame < end; ++frame)
-			{
-				const auto& value = buffer->data()[reversed ? frames - 1 - frame : frame];
-				minimum = std::min({minimum, qreal(value[0]), qreal(value[1])});
-				maximum = std::max({maximum, qreal(value[0]), qreal(value[1])});
-			}
-			waveform.append(QPointF(minimum, maximum));
-		}
-		m_waveformCache.insert(key, waveform);
-		return waveform;
+		return {{}, cached.peaks, buffer->size(), 0, sample.reversed()};
 	}
 
 	void clear()
@@ -1748,22 +1763,12 @@ protected:
 	}
 
 private:
-	struct WaveformKey
+	struct CachedSampleWaveform
 	{
-		const void* buffer = nullptr;
-		std::size_t frames = 0;
-		bool reversed = false;
-
-		bool operator==(const WaveformKey& other) const
-		{
-			return buffer == other.buffer && frames == other.frames && reversed == other.reversed;
-		}
+		std::weak_ptr<const SampleBuffer> buffer;
+		std::shared_ptr<const svs::Waveform> peaks;
 	};
 
-	friend size_t qHash(const WaveformKey& key, size_t seed = 0) noexcept
-	{
-		return qHashMulti(seed, key.buffer, key.frames, key.reversed);
-	}
 	struct ColumnState
 	{
 		QFrame* frame = nullptr;
@@ -1875,7 +1880,7 @@ private:
 	static constexpr int ColumnCount = static_cast<int>(NodePatternTriggers::Kind::Svs) + 1;
 	ColumnState m_columns[ColumnCount];
 	std::function<void()> m_onHidden;
-	QHash<WaveformKey, QList<QPointF>> m_waveformCache;
+	QHash<const SampleBuffer*, CachedSampleWaveform> m_waveformCache;
 	TriggerWallSilence m_silence;
 	using TriggerKey = std::tuple<const Track*, const Clip*, int, NodePatternTriggers::Kind>;
 	struct SilenceObservation

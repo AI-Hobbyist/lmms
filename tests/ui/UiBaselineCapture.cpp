@@ -2129,6 +2129,11 @@ private slots:
 		song->createNewProject();
 		auto* track = static_cast<SVSTrack*>(Track::create(Track::Type::SVS, song));
 		auto* clip = static_cast<SVSClip*>(track->createClip(TimePos{}));
+		auto* sampleTrack = static_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		constexpr tick_t nextPhraseTick = 219;
+		auto* sample = static_cast<SampleClip*>(sampleTrack->createClip(TimePos(nextPhraseTick)));
+		sample->setSampleFile(qEnvironmentVariable("LMMS_UI_SAMPLE"));
+		QVERIFY(sample->sample().sampleSize() > 0);
 		track->bindVoice(QStringLiteral("org.lmms.svs.example"), QStringLiteral("full"));
 		QTRY_VERIFY_WITH_TIMEOUT(track->capabilitiesReady(), 15000);
 
@@ -2204,9 +2209,11 @@ private slots:
 		};
 		QTRY_COMPARE(previewPosition(), qreal(scrollTick) / clip->length().getTicks());
 		capture(dialog, "node-trigger-wall-svs-scroll");
-		QVERIFY(seek(219));
+		QVERIFY(seek(nextPhraseTick));
 		QTRY_VERIFY(subtitle().endsWith(QStringLiteral("夜空")));
 		QVERIFY(!subtitle().contains(QStringLiteral("星光")));
+		QVERIFY(sampleTrack->play(TimePos(nextPhraseTick), engine->framesPerPeriod(), 0));
+		QTRY_COMPARE(dialog->findChildren<QWidget*>("nodeWorkflowTriggerWallPreview").size(), 2);
 		capture(dialog, "node-trigger-wall-svs-next-phrase");
 		dialog->close();
 	}
