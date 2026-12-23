@@ -127,6 +127,10 @@ void Engine::init( bool renderOnly )
 {
 	Engine *engine = inst();
 
+	// Freeze the process mode before any SVS plugin creates its own compute context.
+	const auto mode = ConfigManager::inst()->value("svs", "computeMode", "isolated");
+	qputenv("SVS_COMPUTE_MODE", mode == "inprocess" ? "inprocess" : "isolated");
+
 	emit engine->initProgress(tr("Generating wavetables"));
 	// generate (load from file) bandlimited wavetables
 	BandLimitedWave::generateWaves();

@@ -2,7 +2,8 @@
 
 `svs_compute.h` is a separate optional C ABI. Existing `svs.h` 1.0–1.3
 tables and required prefixes remain unchanged. The native shared runtime implements
-this contract; callers still need the deployed client library and worker.
+this contract. Callers need the deployed client library and runtime dependencies.
+The default isolated mode also requires the worker executable.
 A header alone is not compute support.
 All strings are UTF-8, all handles are opaque 64-bit identities; zero is invalid.
 Calling convention is cdecl. Consumers negotiate major/minor and table size;
@@ -32,6 +33,29 @@ root, and exist; external tensor data is validated against that same root,
 including symlinks/junctions. No scripts or disk-wide model discovery. Fingerprint
 includes model and external data. Seed rewrite preserves existing DiffSinger
 random-node semantics and participates in model/session identity.
+
+## Execution mode
+
+The SVS settings page saves `svs.computeMode`. LMMS publishes it once at engine
+startup via `SVS_COMPUTE_MODE`. Restart LMMS to apply a change. Each context
+captures the mode on creation. Only `inprocess` opts in. The default is
+`isolated`. The ABI, device selection, explicit CPU fallback policy and audio
+cache identity are unchanged. The host continues to run synthesis on its
+background threads. SDK calls remain synchronous.
+
+In-process contexts use the same session limits, per-device serialization,
+model residency and input validation as isolated workers. Tensors bypass IPC.
+Aligned inputs are borrowed during the call. Results retain their own output
+storage. Cancellation targets the active ORT run directly. Closing a parent
+waits for the call to return. There is no process kill or hard timeout in this
+mode, and a native runtime failure may crash the host. On Windows the client
+loads ORT 1.23.0 and, for GPU requests, DirectML from the explicit runtime
+directory, independently of DiffSinger's CPU DLL.
+
+`memory_status` and uncached `execution_json` include `executionMode`. Windows
+execution reports include the actual inference `processId`. In-process resource
+samples describe the host process. The following IPC and process recovery
+rules apply only to isolated mode.
 
 ## Workers and error classes
 

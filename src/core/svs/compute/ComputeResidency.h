@@ -141,7 +141,7 @@ private:
 			{
 				try
 				{
-					worker->rpc({{"op", "trim"}}, 30);
+					worker->request({{"op", "trim"}}, 30);
 				}
 				catch (const std::exception& error)
 				{

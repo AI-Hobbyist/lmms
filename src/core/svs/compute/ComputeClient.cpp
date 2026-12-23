@@ -1,4 +1,5 @@
 #include <condition_variable>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <regex>
@@ -31,12 +32,14 @@ struct Object
 struct Context : Object
 {
 	fs::path directory;
+	const bool inProcess;
 	std::mutex mutex;
 	std::atomic<size_t> allocatedBytes{0};
 	std::shared_ptr<Worker> cpu, dml;
-	explicit Context(fs::path path)
+	Context(fs::path path, bool local)
 		: Object(Kind::Context)
 		, directory(std::move(path))
+		, inProcess(local)
 	{
 		Residency::instance().contextOpened();
 	}
@@ -64,7 +67,7 @@ struct Context : Object
 		}
 		if (!value)
 		{
-			value = std::make_shared<Worker>(directory, backend, id);
+			value = std::make_shared<Worker>(directory, backend, id, inProcess);
 			Residency::instance().add(value);
 		}
 		return value;
@@ -123,7 +126,7 @@ struct Session : Object
 		{
 			if (worker && !worker->lost.load() && remote)
 			{
-				worker->rpc({{"op", "release"}, {"session", remote}}, 5);
+				worker->request({{"op", "release"}, {"session", remote}}, 5);
 			}
 		}
 		catch (...)
@@ -137,7 +140,7 @@ struct Run : Object
 	std::mutex mutex;
 	std::condition_variable completed;
 	std::shared_ptr<SharedBuffer> buffer;
-	std::atomic<bool> cancelled{false};
+	Cancellation cancellation;
 	bool active = false, used = false;
 	explicit Run(std::shared_ptr<Session> owner)
 		: Object(Kind::Run, owner)
@@ -148,6 +151,7 @@ struct Run : Object
 struct Result : Object
 {
 	std::shared_ptr<Allocation> allocation;
+	InferenceResult local;
 	std::vector<svsc_tensor> tensors;
 	std::vector<std::vector<int64_t>> shapes;
 	std::vector<std::string> names;
@@ -185,6 +189,14 @@ template <class T> std::shared_ptr<T> get(svsc_handle handle, Kind kind)
 svsc_handle add(std::shared_ptr<Object> value)
 {
 	std::lock_guard<std::mutex> lock(registryMutex);
+	if (value->parent && value->parent->closed.load())
+	{
+		throw Error(SVSC_INVALID_ARGUMENT, "Compute parent is closed");
+	}
+	if (value->kind == Kind::Result && std::static_pointer_cast<Run>(value->parent)->cancellation.cancelled.load())
+	{
+		throw Error(SVSC_CANCELLED, "Cancelled result discarded");
+	}
 	const auto handle = nextHandle.fetch_add(1);
 	objects.emplace(handle, std::move(value));
 	return handle;
@@ -245,13 +257,13 @@ void initialize(Session& session, const std::string& type, const std::string& id
 {
 	RenderLease lease;
 	const auto worker = session.model->context->worker(type, id);
-	const auto response = worker->rpc({{"op", "session"}, {"model", session.model->descriptor}}, 120);
+	const auto response = worker->request({{"op", "session"}, {"model", session.model->descriptor}}, 120);
 	session.worker = worker;
 	session.remote = response.at("session").get<uint64_t>();
 }
 void cancelRun(const std::shared_ptr<Run>& run)
 {
-	run->cancelled.store(true);
+	run->cancellation.cancel();
 	std::lock_guard<std::mutex> lock(run->mutex);
 	if (run->buffer)
 	{
@@ -307,7 +319,12 @@ void destroy(svsc_handle handle)
 		}
 		const auto run = std::static_pointer_cast<Run>(object);
 		std::unique_lock<std::mutex> lock(run->mutex);
-		if (!run->completed.wait_for(lock, std::chrono::seconds(5), [&] { return !run->active; }))
+		if (run->session->worker->local)
+		{
+			// Never terminate the host. The borrowed inputs remain valid until Run returns.
+			run->completed.wait(lock, [&] { return !run->active; });
+		}
+		else if (!run->completed.wait_for(lock, std::chrono::seconds(5), [&] { return !run->active; }))
 		{
 			run->session->worker->terminate();
 			run->completed.wait_for(lock, std::chrono::seconds(1), [&] { return !run->active; });
@@ -331,15 +348,18 @@ svsc_status SVSC_CALL createContext(const char* directory, svsc_handle* result)
 			throw Error(SVSC_UNAVAILABLE, "Compute runtime directory is missing");
 		}
 		const auto path = fs::canonical(fs::u8path(directory));
+		const auto* mode = std::getenv("SVS_COMPUTE_MODE");
+		const bool inProcess = mode && std::strcmp(mode, "inprocess") == 0;
 #ifdef _WIN32
-		if (!fs::is_regular_file(path / "SVSComputeWorker.exe") || !fs::is_regular_file(path / "onnxruntime.dll"))
+		if ((!inProcess && !fs::is_regular_file(path / "SVSComputeWorker.exe"))
+			|| !fs::is_regular_file(path / "onnxruntime.dll"))
 #else
-		if (!fs::is_regular_file(path / "SVSComputeWorker"))
+		if (!inProcess && !fs::is_regular_file(path / "SVSComputeWorker"))
 #endif
 		{
 			throw Error(SVSC_UNAVAILABLE, "Compute runtime is incomplete");
 		}
-		*result = add(std::make_shared<Context>(path));
+		*result = add(std::make_shared<Context>(path, inProcess));
 	});
 }
 svsc_status SVSC_CALL queryDevices(svsc_handle context, char** result)
@@ -352,13 +372,13 @@ svsc_status SVSC_CALL queryDevices(svsc_handle context, char** result)
 		const auto owner = get<Context>(context, Kind::Context);
 		const auto cpu = owner->worker("cpu", "cpu");
 		Json devices = Json::array({{{"backend", "cpu"}, {"device", "cpu"}, {"name", "CPU"}, {"available", true}}});
-		const auto inventory = cpu->rpc({{"op", "inventory"}});
+		const auto inventory = cpu->request({{"op", "inventory"}});
 		for (auto item : inventory.at("devices"))
 		{
 			try
 			{
 				const auto gpu = owner->worker("directml", item.at("device").get<std::string>());
-				item.update(gpu->rpc({{"op", "probe"}}, 120));
+				item.update(gpu->request({{"op", "probe"}}, 120));
 			}
 			catch (const Error& error)
 			{
@@ -379,7 +399,7 @@ svsc_status SVSC_CALL probe(svsc_handle context, const char* type, const char* i
 	return call([&] {
 		backend(type, id);
 		const auto owner = get<Context>(context, Kind::Context);
-		outputString(owner->worker(type, id)->rpc({{"op", "probe"}}, 120), result);
+		outputString(owner->worker(type, id)->request({{"op", "probe"}}, 120), result);
 	});
 }
 svsc_status SVSC_CALL createModel(svsc_handle context, const svsc_model_desc* desc, svsc_handle* result)
@@ -411,10 +431,11 @@ svsc_status SVSC_CALL querySignature(svsc_handle handle, char** result)
 		*result = nullptr;
 	}
 	return call([&] {
+		RenderLease lease;
 		const auto model = get<Model>(handle, Kind::Model);
 		const auto cpu = model->context->worker("cpu", "cpu");
-		const auto reply = cpu->rpc({{"op", "session"}, {"model", model->descriptor}}, 120);
-		cpu->rpc({{"op", "release"}, {"session", reply.at("session")}}, 5);
+		const auto reply = cpu->request({{"op", "session"}, {"model", model->descriptor}}, 120);
+		cpu->request({{"op", "release"}, {"session", reply.at("session")}}, 5);
 		outputString(reply.at("signature"), result);
 	});
 }
@@ -472,6 +493,48 @@ svsc_status SVSC_CALL createRun(svsc_handle session, svsc_handle* result)
 		*result = add(std::make_shared<Run>(get<Session>(session, Kind::Session)));
 	});
 }
+void readWorkerOutputs(
+	Result& result, const std::shared_ptr<Context>& context, const SharedBuffer& buffer, const Json& outputs)
+{
+	if (!outputs.is_array() || outputs.size() > 256) { throw Error(SVSC_WORKER_LOST, "Invalid worker output count"); }
+	size_t resultBytes = 0;
+	for (const auto& tensor : outputs)
+	{
+		const auto bytes
+			= tensorBytes(tensor.at("dtype").get<uint32_t>(), tensor.at("dims").get<std::vector<int64_t>>());
+		if (bytes > BufferLimit - resultBytes)
+		{
+			throw Error(SVSC_WORKER_LOST, "Worker output aggregate budget exceeded");
+		}
+		resultBytes += bytes;
+	}
+	result.allocation = std::make_shared<Allocation>(context, resultBytes);
+	for (const auto& tensor : outputs)
+	{
+		const auto dtype = tensor.at("dtype").get<uint32_t>();
+		const auto dims = tensor.at("dims").get<std::vector<int64_t>>();
+		const auto bytes = tensorBytes(dtype, dims);
+		const auto start = tensor.at("offset").get<uint64_t>();
+		if (tensor.at("bytes") != bytes || start % 8 || start > BufferLimit || bytes > BufferLimit - start)
+		{
+			throw Error(SVSC_WORKER_LOST, "Invalid worker output dimensions/offset/bytes");
+		}
+		validateValues(dtype, buffer.payload() + start, bytes);
+		result.shapes.push_back(dims);
+		result.names.push_back(tensor.at("name").get<std::string>());
+		result.bytes.emplace_back(bytes);
+		if (bytes) { std::memcpy(result.bytes.back().data(), buffer.payload() + start, bytes); }
+		result.tensors.push_back(
+			{sizeof(svsc_tensor), dtype, nullptr, uint32_t(dims.size()), 0, nullptr, bytes, nullptr});
+	}
+	for (size_t i = 0; i < result.tensors.size(); ++i)
+	{
+		result.tensors[i].name = result.names[i].c_str();
+		result.tensors[i].dims = result.shapes[i].data();
+		result.tensors[i].data = result.bytes[i].data();
+	}
+}
+
 svsc_status SVSC_CALL run(svsc_handle handle, const svsc_tensor* inputs, uint32_t count, svsc_handle* output)
 {
 	if (output)
@@ -505,32 +568,38 @@ svsc_status SVSC_CALL run(svsc_handle handle, const svsc_tensor* inputs, uint32_
 				value->completed.notify_all();
 			}
 		} completion{value};
-		if (value->cancelled.load())
+		if (value->cancellation.cancelled.load()) { throw Error(SVSC_CANCELLED, "Run cancelled"); }
+		auto& session = *value->session;
+		const auto& context = session.model->context;
+		std::shared_ptr<SharedBuffer> buffer;
+		if (!context->inProcess)
 		{
-			throw Error(SVSC_CANCELLED, "Run cancelled");
-		}
-		auto sharedAllocation = std::make_shared<Allocation>(value->session->model->context, BufferLimit);
-		auto buffer = std::shared_ptr<SharedBuffer>(new SharedBuffer(),
-													[sharedAllocation](SharedBuffer* memory) { delete memory; });
-		{
-			std::lock_guard<std::mutex> lock(value->mutex);
-			value->buffer = buffer;
-			if (value->cancelled.load())
+			auto sharedAllocation = std::make_shared<Allocation>(context, BufferLimit);
+			buffer = std::shared_ptr<SharedBuffer>(
+				new SharedBuffer(), [sharedAllocation](SharedBuffer* memory) { delete memory; });
 			{
-				buffer->cancel();
+				std::lock_guard<std::mutex> lock(value->mutex);
+				value->buffer = buffer;
+				if (value->cancellation.cancelled.load()) { buffer->cancel(); }
 			}
 		}
-		Json tensors = Json::array();
+		std::vector<TensorView> views;
+		Json tensors;
+		if (!context->inProcess) { tensors = Json::array(); }
 		size_t offset = 0;
+		size_t nameBytes = 0;
 		std::set<std::string> names;
 		for (uint32_t i = 0; i < count; ++i)
 		{
 			const auto& input = inputs[i];
 			if (input.size < sizeof(input) || !input.name || !*input.name || input.rank > SVSC_MAX_RANK
-				|| (input.rank && !input.dims) || input.reserved || !names.insert(input.name).second)
+				|| (input.rank && !input.dims) || input.reserved)
 			{
-				throw Error(SVSC_INVALID_ARGUMENT, "Invalid/duplicate tensor descriptor");
+				throw Error(SVSC_INVALID_ARGUMENT, "Invalid tensor descriptor");
 			}
+			nameBytes += std::strlen(input.name);
+			if (nameBytes > ControlLimit) { throw Error(SVSC_LIMIT_EXCEEDED, "Tensor names exceed control budget"); }
+			if (!names.insert(input.name).second) { throw Error(SVSC_INVALID_ARGUMENT, "Duplicate tensor descriptor"); }
 			std::vector<int64_t> dims;
 			if (input.rank)
 			{
@@ -542,32 +611,50 @@ svsc_status SVSC_CALL run(svsc_handle handle, const svsc_tensor* inputs, uint32_
 			{
 				throw Error(SVSC_INVALID_ARGUMENT, "Tensor byte count mismatch or aggregate budget exceeded");
 			}
-			validateValues(input.dtype, input.data, bytes);
-			if (bytes)
+			if (context->inProcess) { views.push_back({input.name, input.dtype, std::move(dims), bytes, input.data}); }
+			else
 			{
-				std::memcpy(buffer->payload() + offset, input.data, bytes);
+				validateValues(input.dtype, input.data, bytes);
+				if (bytes) { std::memcpy(buffer->payload() + offset, input.data, bytes); }
+				tensors.push_back({{"name", input.name}, {"dtype", input.dtype}, {"dims", dims}, {"bytes", bytes},
+					{"offset", offset}});
 			}
-			tensors.push_back(
-				{{"name", input.name}, {"dtype", input.dtype}, {"dims", dims}, {"bytes", bytes}, {"offset", offset}});
 			offset += bytes;
 		}
-		auto& session = *value->session;
 		if (session.worker->lost.load())
 		{
 			throw Error(SVSC_WORKER_LOST, "Session belongs to a lost worker epoch");
 		}
+		auto result = std::make_shared<Result>(value);
 		Json response;
+		auto execute = [&](Session& target) {
+			auto& worker = *target.worker;
+			if (worker.local)
+			{
+				std::lock_guard<std::mutex> lock(worker.mutex);
+				Allocation borrowed(context, offset);
+				result->local = worker.local->run(target.remote, views, value->cancellation);
+				size_t resultBytes = 0;
+				for (const auto& tensor : result->local.outputs)
+				{
+					resultBytes += tensor.bytes;
+				}
+				result->allocation = std::make_shared<Allocation>(context, resultBytes);
+				response["execution"] = std::move(result->local.execution);
+			}
+			else
+			{
+				response = worker.request(
+					{{"op", "run"}, {"session", target.remote}, {"buffer", buffer->name}, {"inputs", tensors}});
+			}
+		};
 		try
 		{
-			response = session.worker->rpc(
-				{{"op", "run"}, {"session", session.remote}, {"buffer", buffer->name}, {"inputs", tensors}});
+			execute(session);
 		}
 		catch (const Error& error)
 		{
-			if (value->cancelled.load())
-			{
-				throw Error(SVSC_CANCELLED, "Run cancelled");
-			}
+			if (value->cancellation.cancelled.load()) { throw Error(SVSC_CANCELLED, "Run cancelled"); }
 			if (session.worker->backend != "directml" || !session.fallback
 				|| (error.status != SVSC_BACKEND_FAILURE && error.status != SVSC_WORKER_LOST))
 			{
@@ -575,59 +662,26 @@ svsc_status SVSC_CALL run(svsc_handle handle, const svsc_tensor* inputs, uint32_
 			}
 			Session cpu(session.model);
 			initialize(cpu, "cpu", "cpu");
-			response = cpu.worker->rpc(
-				{{"op", "run"}, {"session", cpu.remote}, {"buffer", buffer->name}, {"inputs", tensors}});
+			execute(cpu);
 			response["execution"]["fallbackReason"] = error.what();
 		}
-		if (value->cancelled.load() || value->closed.load())
+		if (value->cancellation.cancelled.load() || value->closed.load())
 		{
 			throw Error(SVSC_CANCELLED, "Cancelled result discarded");
 		}
-		auto result = std::make_shared<Result>(value);
-		const auto outputs = response.at("outputs");
-		if (!outputs.is_array() || outputs.size() > 256)
+		if (context->inProcess)
 		{
-			throw Error(SVSC_WORKER_LOST, "Invalid worker output count");
-		}
-		size_t resultBytes = 0;
-		for (const auto& tensor : outputs)
-		{
-			const auto bytes
-				= tensorBytes(tensor.at("dtype").get<uint32_t>(), tensor.at("dims").get<std::vector<int64_t>>());
-			if (bytes > BufferLimit - resultBytes)
+			for (const auto& tensor : result->local.outputs)
 			{
-				throw Error(SVSC_WORKER_LOST, "Worker output aggregate budget exceeded");
+				result->tensors.push_back({sizeof(svsc_tensor), tensor.dtype, tensor.name.c_str(),
+					uint32_t(tensor.dims.size()), 0, tensor.dims.data(), tensor.bytes, tensor.data});
 			}
-			resultBytes += bytes;
 		}
-		result->allocation = std::make_shared<Allocation>(session.model->context, resultBytes);
-		for (const auto& tensor : outputs)
+		else
 		{
-			const auto dtype = tensor.at("dtype").get<uint32_t>();
-			const auto dims = tensor.at("dims").get<std::vector<int64_t>>();
-			const auto bytes = tensorBytes(dtype, dims);
-			const auto start = tensor.at("offset").get<uint64_t>();
-			if (tensor.at("bytes") != bytes || start % 8 || start > BufferLimit || bytes > BufferLimit - start)
-			{
-				throw Error(SVSC_WORKER_LOST, "Invalid worker output dimensions/offset/bytes");
-			}
-			validateValues(dtype, buffer->payload() + start, bytes);
-			result->shapes.push_back(dims);
-			result->names.push_back(tensor.at("name").get<std::string>());
-			result->bytes.emplace_back(bytes);
-			if (bytes)
-			{
-				std::memcpy(result->bytes.back().data(), buffer->payload() + start, bytes);
-			}
-			result->tensors.push_back(
-				{sizeof(svsc_tensor), dtype, nullptr, uint32_t(dims.size()), 0, nullptr, bytes, nullptr});
+			readWorkerOutputs(*result, context, *buffer, response.at("outputs"));
 		}
-		for (size_t i = 0; i < result->tensors.size(); ++i)
-		{
-			result->tensors[i].name = result->names[i].c_str();
-			result->tensors[i].dims = result->shapes[i].data();
-			result->tensors[i].data = result->bytes[i].data();
-		}
+		response["execution"]["executionMode"] = context->inProcess ? "inprocess" : "isolated";
 		response["execution"]["requestedBackend"] = session.requestedBackend;
 		response["execution"]["requestedDevice"] = session.requestedDevice;
 		response["execution"]["stage"] = session.stage;
@@ -701,15 +755,16 @@ svsc_status SVSC_CALL memoryStatus(svsc_handle handle, char** output)
 	return call([&] {
 		const auto context = get<Context>(handle, Kind::Context);
 		auto report = Residency::instance().status();
-			report["tensorAllocatedBytes"] = context->allocatedBytes.load();
+		report["executionMode"] = context->inProcess ? "inprocess" : "isolated";
+		report["tensorAllocatedBytes"] = context->allocatedBytes.load();
 		std::shared_ptr<Worker> worker, cpu;
 		{
 			std::lock_guard<std::mutex> lock(context->mutex);
 			worker = context->dml;
 			cpu = context->cpu;
 		}
-		report["gpu"] = worker && !worker->lost.load() ? worker->rpc({{"op", "memory"}}) : Json::object();
-		report["cpu"] = cpu && !cpu->lost.load() ? cpu->rpc({{"op", "memory"}}) : Json::object();
+		report["gpu"] = worker && !worker->lost.load() ? worker->request({{"op", "memory"}}) : Json::object();
+		report["cpu"] = cpu && !cpu->lost.load() ? cpu->request({{"op", "memory"}}) : Json::object();
 		outputString(report, output);
 	});
 }

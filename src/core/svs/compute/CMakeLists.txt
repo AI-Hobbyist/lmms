@@ -47,7 +47,7 @@ add_custom_command(TARGET SVSComputeExample POST_BUILD
 	COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/compute-example-manifest.json"
 		"$<TARGET_FILE_DIR:SVSComputeExample>/manifest.json")
 find_package(Threads REQUIRED)
-add_library(SVSCompute SHARED ComputeClient.cpp ComputeTransport.cpp)
+add_library(SVSCompute SHARED ComputeClient.cpp ComputeTransport.cpp ComputeRuntime.cpp)
 target_compile_features(SVSCompute PRIVATE cxx_std_17)
 target_compile_definitions(SVSCompute PRIVATE SVSC_BUILD NOMINMAX)
 target_link_libraries(SVSCompute PRIVATE SVSSDK::SDK nlohmann_json::nlohmann_json Threads::Threads)
@@ -56,13 +56,17 @@ set_target_properties(SVSCompute PROPERTIES
 	RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/plugins"
 	LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins")
 
-add_executable(SVSComputeWorker ComputeWorker.cpp)
+add_executable(SVSComputeWorker ComputeWorker.cpp ComputeRuntime.cpp)
 target_compile_features(SVSComputeWorker PRIVATE cxx_std_17)
 target_compile_definitions(SVSComputeWorker PRIVATE NOMINMAX)
 target_compile_options(SVSComputeWorker PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 target_link_libraries(SVSComputeWorker PRIVATE SVSSDK::SDK nlohmann_json::nlohmann_json Threads::Threads)
 set_target_properties(SVSComputeWorker PROPERTIES
 	RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/svs/compute")
+if(WIN32)
+	# DiffSinger may already have its own CPU-only onnxruntime.dll in the host.
+	target_compile_definitions(SVSCompute PRIVATE ORT_API_MANUAL_INIT)
+endif()
 if(UNIX AND NOT APPLE)
 	target_link_libraries(SVSCompute PRIVATE rt)
 endif()
@@ -74,6 +78,9 @@ if(WIN32 AND LMMS_ONNX_DML_ROOT AND LMMS_DIRECTML_ROOT)
 		message(FATAL_ERROR "SVSCompute requires the frozen ORT DML 1.23.0 / DirectML 1.15.4 native DLLs")
 	endif()
 	target_compile_definitions(SVSCompute PRIVATE SVSC_HAS_DML)
+	target_include_directories(SVSCompute PRIVATE "${LMMS_ONNX_DML_ROOT}/build/native/include"
+		"${LMMS_DIRECTML_ROOT}/include")
+	target_link_libraries(SVSCompute PRIVATE d3d12 dxgi)
 	target_compile_definitions(SVSComputeWorker PRIVATE SVSC_HAS_DML)
 	target_include_directories(SVSComputeWorker PRIVATE "${LMMS_ONNX_DML_ROOT}/build/native/include"
 		"${LMMS_DIRECTML_ROOT}/include")
@@ -131,9 +138,13 @@ if(WIN32 AND LMMS_ONNX_DML_ROOT AND LMMS_DIRECTML_ROOT)
 			"${LMMS_DIRECTML_ROOT}/bin/x64-win/DirectML.dll"
 			"$<TARGET_FILE_DIR:SVSComputeProbe>")
 else()
+	target_include_directories(SVSCompute PRIVATE "${LMMS_ONNX_ROOT}/include")
 	target_include_directories(SVSComputeWorker PRIVATE "${LMMS_ONNX_ROOT}/include")
 	find_library(svsc_cpu_ort NAMES onnxruntime PATHS "${LMMS_ONNX_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
 	target_link_libraries(SVSComputeWorker PRIVATE "${svsc_cpu_ort}")
+	if(NOT WIN32)
+		target_link_libraries(SVSCompute PRIVATE "${svsc_cpu_ort}")
+	endif()
 endif()
 install(TARGETS SVSCompute RUNTIME DESTINATION plugins LIBRARY DESTINATION plugins ARCHIVE DESTINATION lib)
 install(TARGETS SVSComputeWorker RUNTIME DESTINATION svs/compute)

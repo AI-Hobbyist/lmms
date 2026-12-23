@@ -18,6 +18,7 @@ public:
 private:
 	void refreshEngine();
 	QComboBox* m_backend;
+	QComboBox* m_computeMode;
 	QComboBox* m_device;
 	QComboBox* m_memoryPolicy;
 	QSpinBox* m_idleSeconds;

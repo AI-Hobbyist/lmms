@@ -14388,6 +14388,22 @@ Seed: %3</source>
         <translation>%1 — 지원 예정</translation>
     </message>
     <message>
+        <source>Inference mode (restart required)</source>
+        <translation>추론 모드(다시 시작 후 적용)</translation>
+    </message>
+    <message>
+        <source>Separate process</source>
+        <translation>별도 프로세스</translation>
+    </message>
+    <message>
+        <source>In-process</source>
+        <translation>동일 프로세스</translation>
+    </message>
+    <message>
+        <source>In-process inference avoids interprocess transfers. A runtime crash can also close LMMS.</source>
+        <translation>동일 프로세스에서 추론하면 프로세스 간 전송을 줄일 수 있습니다. 추론 런타임이 중단되면 LMMS도 종료될 수 있습니다.</translation>
+    </message>
+    <message>
         <source>AI voicebank computation engine</source>
         <translation>AI 음원 라이브러리 연산 엔진</translation>
     </message>

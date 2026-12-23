@@ -22,6 +22,11 @@ namespace svsc {
 struct Device
 {
 #ifdef SVSC_HAS_DML
+#ifdef ORT_API_MANUAL_INIT
+	decltype(&DMLCreateDevice) createDevice = nullptr;
+#else
+	static constexpr auto createDevice = &DMLCreateDevice;
+#endif
 	Microsoft::WRL::ComPtr<ID3D12Device> d3d;
 	Microsoft::WRL::ComPtr<IDMLDevice> dml;
 	Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
@@ -86,7 +91,7 @@ struct Device
 			require(D3D12CreateDevice(selected.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&d3d)),
 					"D3D12 initialization");
 			selected.As(&adapter);
-			require(DMLCreateDevice(d3d.Get(), DML_CREATE_DEVICE_FLAG_NONE, IID_PPV_ARGS(&dml)), "DML initialization");
+			require(createDevice(d3d.Get(), DML_CREATE_DEVICE_FLAG_NONE, IID_PPV_ARGS(&dml)), "DML initialization");
 			D3D12_COMMAND_QUEUE_DESC desc{};
 			desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
 			require(d3d->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)), "DML command queue");

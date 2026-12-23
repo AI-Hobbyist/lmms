@@ -14416,6 +14416,22 @@ Seed: %3</source>
         <translation>%1 — 即将推出</translation>
     </message>
     <message>
+        <source>Inference mode (restart required)</source>
+        <translation>推理模式（重启后生效）</translation>
+    </message>
+    <message>
+        <source>Separate process</source>
+        <translation>独立进程</translation>
+    </message>
+    <message>
+        <source>In-process</source>
+        <translation>同进程</translation>
+    </message>
+    <message>
+        <source>In-process inference avoids interprocess transfers. A runtime crash can also close LMMS.</source>
+        <translation>同进程推理可省去进程间传输。推理运行库崩溃时，LMMS 也可能退出。</translation>
+    </message>
+    <message>
         <source>AI voicebank computation engine</source>
         <translation>AI 声库计算引擎</translation>
     </message>

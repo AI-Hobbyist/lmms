@@ -561,7 +561,9 @@ void SVSClip::synthesize()
 		}
 	++m_request;
 	auto input = captureInput(Engine::audioEngine()->outputSampleRate());
-	if (!plugin && !input.document["unselectedVoicePreview"].toBool() && !captureCachedInput(input))
+	// A non-const JSON subscript would insert a null preview flag and change segment signatures.
+	const bool preview = input.document.value("unselectedVoicePreview").toBool();
+	if (!plugin && !preview && !captureCachedInput(input))
 	{
 		m_status = svs::Registry::instance().scanning(track->pluginId())
 			? "Queued: voicebank scan"
@@ -583,8 +585,8 @@ void SVSClip::synthesize()
 				emit target->dataChanged();
 			}
 		},
-		[target, current, rate = input.rate, preview = input.document["unselectedVoicePreview"].toBool(),
-			cachedOnly = !plugin](std::shared_ptr<const svs::Audio> result, const QString& error) {
+		[target, current, rate = input.rate, preview, cachedOnly = !plugin](
+			std::shared_ptr<const svs::Audio> result, const QString& error) {
 			if (!current())
 			{
 				return;

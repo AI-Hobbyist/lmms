@@ -1,3 +1,12 @@
+## SVS 异步同进程推理（2026-12-23）
+
+- M2～M5 实现与增量包交付 `COMPLETED`。见 `doc/svs/InProcessComputePlan.md`。现有 SVS 设置增加推理模式下拉框，默认独立进程，保存后重启生效。同进程省去张量 IPC，原生运行库崩溃可能使宿主退出。M1 性能实测和 M6 原生 SVC 留待后续。
+- 修改 `src/core/svs/compute/` 的推理核心、客户端、Worker、设备、驻留和一致性测试，更新 Engine、SVS 设置页、四种语言、计算策略、集成测试和 SDK 说明。修复 SVSClip 与调度器读取预览标记时插入空值造成的分段签名失配。
+- `PASS` 通过 `build.py --window` 定向编译，开发主程序 `build/Release/lmms.exe`。两种模式的 CPU、AMD/NVIDIA DirectML 定向计算、原生 Windows 下拉框和 DiffSinger 播放数据、导出通过。同进程实测未启动计算 Worker。日志见 `build/compute-mode-{build,final-build,isolated,inprocess,native-final,isolated-native,modules}.log`。无可靠额度读数。
+- `FAIL` 两种模式的 `diffSingerSegmentedRendering` 均在音频断言通过后遇到既有曲线颜色重复。基线插件的 tone_shift 和 expr 均为 `#E5DD73`。本次未改配色或放宽断言，后续可单独处理。人工听感 `MANUAL/PENDING`，生命周期测试 `SKIPPED (Prohibited by user policy)`。
+- `PASS` 生产自解压包 `build/packages/lmms-svs-compute-mode-win64.exe`，SHA256 为 `9912046F6B602A396C97039A223777CDCD5CD80AD0F6F049F8867331E0A1307A`。`VerifyOnly` 核对固定目录 `D:\Program Files\LMMS`、7 项负载及哈希，未安装。详见 `build/compute-mode-{package,payload-check}.log`。
+- Git 分支 `dev` 基于 `fba3ce582`。本节随本轮唯一提交一起推送到 `origin/dev`，用 `git ls-remote origin refs/heads/dev` 核对。工作区原有的四条交接补记和无关未跟踪文件保留在本地。
+
 ## 全局触发大屏波形轮廓（2026-12-10）
 
 - 状态 `COMPLETED`。根据参考截图，按观察窗的可见像素列从缓存查询正负峰值，连续连接上下轮廓并填充。采样轨使用橙色，SVS 使用半透明背景波形，采样反向播放与 SVS 时间映射都参与取样。

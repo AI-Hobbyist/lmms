@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -31,9 +32,10 @@ template <class F> void rejects(F&& function, svsc_status expected)
 }
 int main(int argc, char** argv)
 {
-	if (argc != 4)
+	const bool functional = argc == 5 && std::string(argv[4]) == "--functional";
+	if (argc != 4 && !functional)
 	{
-		std::cerr << "Usage: ComputeConformance library worker-directory fixture-directory\n";
+		std::cerr << "Usage: ComputeConformance library worker-directory fixture-directory [--functional]\n";
 		return 2;
 	}
 	try
@@ -42,6 +44,13 @@ int main(int argc, char** argv)
 		rejects([&] { svs_compute::Library missing(fs::u8path(argv[1]).parent_path() / "missing-SVSCompute.dll"); },
 				SVSC_UNAVAILABLE);
 		auto context = library.context(fs::u8path(argv[2]));
+		const auto* configured = std::getenv("SVS_COMPUTE_MODE");
+		const bool local = configured && std::string(configured) == "inprocess";
+		const auto mode = local ? "inprocess" : "isolated";
+		if (functional)
+		{
+			require(Json::parse(context.memoryStatus()).at("executionMode") == mode, "Incorrect context mode");
+		}
 		rejects([&] { library.context(fs::u8path(argv[2]) / "missing-runtime"); }, SVSC_UNAVAILABLE);
 		const auto root = fs::canonical(fs::u8path(argv[3]));
 		const auto fixture = root / "B1-add-fixture.onnx";
@@ -70,6 +79,7 @@ int main(int argc, char** argv)
 										{sizeof(svsc_tensor), SVSC_FLOAT32, "y", 2, 0, shape, sizeof(y), y}};
 		svsc_session_desc options{sizeof(options), 0, "cpu", "cpu", "conformance", ""};
 		Json report{{"cpu", Json::object()}};
+		if (!functional)
 		{
 			auto session = model.session(options);
 			auto completedRun = session.createRun();
@@ -118,21 +128,41 @@ int main(int argc, char** argv)
 			const std::vector<svsc_tensor> tensor{{sizeof(svsc_tensor), uint32_t(type), "x", scalar ? 0u : 1u, 0,
 												   scalar ? nullptr : &dimension, count, data}};
 			auto output = identity.session(options).createRun().run(tensor);
-			require(output.value().tensor_count == 1 && output.value().tensors[0].byte_count == count
-						&& std::memcmp(data, output.value().tensors[0].data, count) == 0,
-					"Typed/scalar tensor ownership failed");
+			require(output.value().tensor_count == 1, "Expected a single identity output");
+			const auto* owned = output.value().tensors[0].data;
+			require(
+				output.value().tensors[0].byte_count == count && owned != data && std::memcmp(data, owned, count) == 0,
+				"Typed/scalar tensor ownership failed");
 		}
 		{
+			const auto before = Json::parse(context.memoryStatus()).at("cpu").at("residentSessions");
 			auto session = model.session(options);
+			auto lease = library.retainModels();
 			auto run = session.createRun();
 			auto result = run.run(inputs);
 			const auto& view = result.value();
 			require(view.tensor_count == 1 && view.tensors[0].byte_count == 16, "Invalid result ownership/view");
+			const auto& tensor = view.tensors[0];
+			require(tensor.dtype == SVSC_FLOAT32 && tensor.rank == 2 && tensor.dims[0] == 1 && tensor.dims[1] == 4
+					&& std::string(tensor.name) == "z",
+				"Invalid output type, name or shape");
 			for (unsigned i = 0; i < 4; ++i)
 			{
 				require(static_cast<const float*>(view.tensors[0].data)[i] == 5, "CPU numerical mismatch");
 			}
 			report["cpu"] = Json::parse(view.execution_json);
+			if (functional)
+			{
+				const auto memory = Json::parse(context.memoryStatus());
+				require(memory["tensorAllocatedBytes"] == sizeof(x) && memory["activeRenders"] == 1
+						&& memory["cpu"]["residentSessions"] == before,
+					"Tensor, session reuse or lease budget mismatch");
+				require(report["cpu"]["executionMode"] == mode, "Execution mode mismatch");
+#ifdef _WIN32
+				require((report["cpu"]["processId"].get<DWORD>() == GetCurrentProcessId()) == local,
+					"Unexpected inference process");
+#endif
+			}
 			rejects([&] { run.run(inputs); }, SVSC_INVALID_ARGUMENT);
 			auto invalid = inputs;
 			invalid[0].byte_count = 4;
@@ -140,12 +170,27 @@ int main(int argc, char** argv)
 			invalid = inputs;
 			invalid[1].name = "x";
 			rejects([&] { session.createRun().run(invalid); }, SVSC_INVALID_ARGUMENT);
+			if (functional)
+			{
+				auto unaligned = inputs;
+				alignas(float) uint8_t storage[sizeof(x) + 1];
+				std::memcpy(storage + 1, x, sizeof(x));
+				unaligned[0].data = storage + 1;
+				auto alignedResult = session.createRun().run(unaligned);
+				require(static_cast<const float*>(alignedResult.value().tensors[0].data)[0] == 5,
+					"Unaligned input was not preserved");
+				const std::string oversizedName(1024 * 1024 + 1, 'x');
+				invalid = inputs;
+				invalid[0].name = oversizedName.c_str();
+				rejects([&] { session.createRun().run(invalid); }, SVSC_LIMIT_EXCEEDED);
+			}
 			x[0] = std::numeric_limits<float>::infinity();
 			rejects([&] { session.createRun().run(inputs); }, SVSC_INVALID_ARGUMENT);
 			x[0] = 1;
 			auto cancelled = session.createRun();
 			cancelled.cancel();
 			rejects([&] { cancelled.run(inputs); }, SVSC_CANCELLED);
+			require(static_cast<const float*>(view.tensors[0].data)[0] == 5, "Peer cancellation invalidated output");
 		}
 		options.backend = "directml";
 		{
@@ -178,6 +223,7 @@ int main(int argc, char** argv)
 			cancellation.join();
 		}
 		options.device = "dxgi:ffffffff:ffffffff";
+		if (!functional)
 		{
 			const svsc_session_desc cpuOptions{sizeof(cpuOptions), 0, "cpu", "cpu", "memory-cpu", ""};
 			auto cpuSession = model.session(cpuOptions);
@@ -222,6 +268,10 @@ int main(int argc, char** argv)
 		report["devices"] = devices;
 		for (const auto& device : devices["devices"])
 		{
+			if (functional && device["backend"] == "directml" && !device.value("available", false))
+			{
+				throw std::runtime_error("DirectML probe failed: " + device.dump());
+			}
 			if (device["backend"] != "directml" || !device.value("available", false))
 			{
 				continue;
@@ -237,6 +287,16 @@ int main(int argc, char** argv)
 			for (unsigned i = 0; i < 4; ++i)
 			{
 				require(static_cast<const float*>(result.value().tensors[0].data)[i] == 5, "DML numerical mismatch");
+			}
+			if (functional)
+			{
+				require(route["executionMode"] == mode, "DML execution mode mismatch");
+#ifdef _WIN32
+				require((route["processId"].get<DWORD>() == GetCurrentProcessId()) == local, "Wrong DML process");
+#endif
+				std::cout << "PASS " << mode << " DirectML " << id << " " << device.at("name") << " DML nodes "
+						  << route["providerEvidence"]["dmlNodes"] << std::endl;
+				continue;
 			}
 			auto session = model.session(options);
 			std::this_thread::sleep_for(std::chrono::milliseconds(1300));
@@ -270,6 +330,13 @@ int main(int argc, char** argv)
 					"GPU release invalidated retained result ownership");
 			std::cout << "MEMORY immediate release " << immediate.dump() << std::endl;
 			library.setMemoryPolicy("idle", 60);
+		}
+		if (functional || local)
+		{
+			require(Json::parse(context.memoryStatus())["tensorAllocatedBytes"] == 0, "Tensor budget leaked");
+			std::cout << "PASS " << mode << " CPU " << report["cpu"].dump()
+					  << "\nPASS ownership, bounds, cancellation, CPU constraints and device routing" << std::endl;
+			return 0;
 		}
 #ifdef _WIN32
 		options.backend = "cpu";

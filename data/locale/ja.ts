@@ -14388,6 +14388,22 @@ Seed: %3</source>
         <translation>%1 — 近日対応予定</translation>
     </message>
     <message>
+        <source>Inference mode (restart required)</source>
+        <translation>推論モード（再起動後に反映）</translation>
+    </message>
+    <message>
+        <source>Separate process</source>
+        <translation>別プロセス</translation>
+    </message>
+    <message>
+        <source>In-process</source>
+        <translation>同一プロセス</translation>
+    </message>
+    <message>
+        <source>In-process inference avoids interprocess transfers. A runtime crash can also close LMMS.</source>
+        <translation>同一プロセスでの推論はプロセス間の転送を省きます。ランタイムがクラッシュすると、LMMS も終了する可能性があります。</translation>
+    </message>
+    <message>
         <source>AI voicebank computation engine</source>
         <translation>AI 音源の計算エンジン</translation>
     </message>

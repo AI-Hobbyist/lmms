@@ -16,19 +16,12 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
-#include <random>
 #include <thread>
 
 #include "ComputeCommon.h"
+#include "ComputeRuntime.h"
 
 namespace svsc {
-inline std::string token()
-{
-	static std::atomic<uint64_t> sequence{1};
-	std::random_device random;
-	return "svsc-" + std::to_string(uint64_t(random()) << 32 | random()) + "-" + std::to_string(sequence.fetch_add(1));
-}
-
 class SharedBuffer
 {
 public:
@@ -133,6 +126,7 @@ private:
 class Worker
 {
 public:
+	std::unique_ptr<ComputeRuntime> local;
 	std::mutex mutex;
 	std::string backend, device, epoch = token();
 	std::atomic<bool> lost{false};
@@ -143,14 +137,19 @@ public:
 	pid_t process = -1;
 	int input = -1, output = -1;
 #endif
-	Worker(const fs::path& directory, std::string type, std::string id)
+	Worker(const fs::path& directory, std::string type, std::string id, bool inProcess)
 		: backend(std::move(type))
 		, device(std::move(id))
 	{
+		if (inProcess)
+		{
+			local = std::make_unique<ComputeRuntime>(directory, backend, device, epoch);
+			return;
+		}
 		launch(directory);
 		try
 		{
-			const auto reply = rpc({{"op", "hello"}}, 120);
+			const auto reply = request({{"op", "hello"}}, 120);
 			if (reply.value("runtime", std::string{}) != RuntimeVersion)
 			{
 				throw Error(SVSC_VERSION_MISMATCH, "Worker runtime version mismatch");
@@ -180,9 +179,15 @@ public:
 #endif
 	}
 
-	Json rpc(Json request, unsigned seconds = 300)
+	Json request(Json request, unsigned seconds = 300)
 	{
 		std::lock_guard<std::mutex> lock(mutex);
+		if (local)
+		{
+			auto reply = local->control(request);
+			reply["executionMode"] = "inprocess";
+			return reply;
+		}
 		if (lost.load())
 		{
 			throw Error(SVSC_WORKER_LOST, "Worker epoch is invalid");

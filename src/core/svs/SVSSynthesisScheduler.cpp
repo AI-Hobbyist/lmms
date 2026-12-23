@@ -166,7 +166,7 @@ void SynthesisScheduler::dispatch()
 				}
 				if (error.isEmpty())
 				{
-					if (!job->plugin && job->input.document["unselectedVoicePreview"].toBool()
+					if (!job->plugin && job->input.document.value("unselectedVoicePreview").toBool()
 						&& job->input.voiceId.isEmpty() && job->input.document["pluginId"].toString().isEmpty())
 					{
 						result = renderUnselectedPreview(job->input, error, job->control);

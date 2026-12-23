@@ -80,6 +80,14 @@ SVSSettingsPage::SVSSettingsPage(QWidget* parent)
 		}
 	}
 	form->addRow(QCoreApplication::translate("lmms::gui::SVSSettingsPage", "Device"), m_device);
+	m_computeMode = new QComboBox(body);
+	m_computeMode->setObjectName("svsComputeMode");
+	m_computeMode->addItem(QCoreApplication::translate("lmms::gui::SVSSettingsPage", "Separate process"), "isolated");
+	m_computeMode->addItem(QCoreApplication::translate("lmms::gui::SVSSettingsPage", "In-process"), "inprocess");
+	m_computeMode->setToolTip(QCoreApplication::translate("lmms::gui::SVSSettingsPage",
+		"In-process inference avoids interprocess transfers. A runtime crash can also close LMMS."));
+	form->addRow(
+		QCoreApplication::translate("lmms::gui::SVSSettingsPage", "Inference mode (restart required)"), m_computeMode);
 	m_memoryPolicy = new QComboBox(body);
 	m_memoryPolicy->setObjectName("svsComputeMemoryPolicy");
 	m_memoryPolicy->addItem(
@@ -123,6 +131,8 @@ SVSSettingsPage::SVSSettingsPage(QWidget* parent)
 	}
 	controls->addWidget(hint);
 	auto* config = ConfigManager::inst();
+	m_computeMode->setCurrentIndex(
+		std::max(0, m_computeMode->findData(config->value("svs", "computeMode", "isolated"))));
 	m_memoryPolicy->setCurrentIndex(
 		std::max(0, m_memoryPolicy->findData(config->value("svs", "computeMemoryPolicy", "idle"))));
 	m_idleSeconds->setValue(std::clamp(config->value("svs", "computeIdleSeconds", "60").toInt(), 1, 86400));
@@ -390,6 +400,7 @@ void SVSSettingsPage::refreshEngine()
 void SVSSettingsPage::save()
 {
 	auto* config = ConfigManager::inst();
+	config->setValue("svs", "computeMode", m_computeMode->currentData().toString());
 	svs::applyComputeMemorySettings(m_memoryPolicy->currentData().toString(), m_idleSeconds->value());
 	config->setValue("svs", "concurrency", QString::number(m_concurrency->value()));
 	svs::SynthesisScheduler::instance().setBudget(m_concurrency->value());

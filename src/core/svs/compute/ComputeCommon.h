@@ -1,10 +1,12 @@
 #ifndef SVS_COMPUTE_COMMON_H
 #define SVS_COMPUTE_COMMON_H
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -19,6 +21,13 @@ constexpr uint32_t ProtocolVersion = 1;
 constexpr size_t ControlLimit = 1024 * 1024;
 constexpr size_t BufferLimit = size_t(SVSC_MAX_BUFFER_BYTES);
 constexpr size_t BufferHeader = 64;
+
+inline std::string token()
+{
+	static std::atomic<uint64_t> sequence{1};
+	std::random_device random;
+	return "svsc-" + std::to_string(uint64_t(random()) << 32 | random()) + "-" + std::to_string(sequence.fetch_add(1));
+}
 
 struct Error : std::runtime_error
 {

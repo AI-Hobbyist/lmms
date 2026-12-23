@@ -14346,6 +14346,22 @@ Seed: %3</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>Inference mode (restart required)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Separate process</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>In-process</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>In-process inference avoids interprocess transfers. A runtime crash can also close LMMS.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>AI voicebank computation engine</source>
         <translation type="unfinished"></translation>
     </message>

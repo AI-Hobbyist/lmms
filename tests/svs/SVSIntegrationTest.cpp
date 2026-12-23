@@ -3712,6 +3712,34 @@ private slots:
 		QCOMPARE(oldResults, 0);
 		QCOMPARE(scheduler.activeCount(), 0);
 	}
+	void nativeComputeMode()
+	{
+		QCOMPARE(QGuiApplication::platformName(), QString("windows"));
+		auto* config = ConfigManager::inst();
+		const auto active = config->value("svs", "computeMode", "isolated");
+		QCOMPARE(qEnvironmentVariable("SVS_COMPUTE_MODE"), active);
+		const auto restore = qScopeGuard([&] { config->setValue("svs", "computeMode", active); });
+		gui::SVSSettingsPage page;
+		page.resize(900, 650);
+		page.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&page));
+		auto* mode = page.findChild<QComboBox*>("svsComputeMode");
+		QVERIFY(mode && mode->isVisible());
+		QCOMPARE(mode->count(), 2);
+		QCOMPARE(mode->itemData(0).toString(), QString("isolated"));
+		QCOMPARE(mode->itemData(1).toString(), QString("inprocess"));
+		QCOMPARE(mode->currentData().toString(), active);
+		if (const auto path = qEnvironmentVariable("SVS_COMPUTE_MODE_CAPTURE"); !path.isEmpty())
+		{
+			QTest::qWait(400);
+			QVERIFY(page.screen()->grabWindow(page.winId()).save(path));
+		}
+		mode->setCurrentIndex(1 - mode->currentIndex());
+		QCOMPARE(config->value("svs", "computeMode", "isolated"), active);
+		page.save();
+		QCOMPARE(config->value("svs", "computeMode"), mode->currentData().toString());
+		QCOMPARE(qEnvironmentVariable("SVS_COMPUTE_MODE"), active);
+	}
 	void nativeComputeSettings()
 	{
 		QCOMPARE(QGuiApplication::platformName(), QString("windows"));
@@ -8313,6 +8341,11 @@ private slots:
 						<< stage["providerEvidence"].toObject()["dmlNodes"];
 				if (stage["stage"].toString().startsWith("acoustic/") && !stage["cacheHit"].toBool())
 				{
+					QCOMPARE(stage["executionMode"].toString(), qEnvironmentVariable("SVS_COMPUTE_MODE"));
+#ifdef Q_OS_WIN
+					QCOMPARE(stage["processId"].toInteger() == QCoreApplication::applicationPid(),
+						qEnvironmentVariable("SVS_COMPUTE_MODE") == "inprocess");
+#endif
 					QCOMPARE(stage["effectiveBackend"].toString(), QString("directml"));
 					QVERIFY(stage["providerEvidence"].toObject()["dmlNodes"].toInt() > 0);
 					acoustic = true;
@@ -8616,7 +8649,6 @@ private slots:
 		QVERIFY(original->complete);
 		QCOMPARE(original->feedback["segments"].toArray().size(), 3);
 		auto compareRetained = [&](const std::shared_ptr<const svs::Audio>& audio) {
-			QVERIFY(audio);
 			for (const auto& stable : {middle, last})
 			{
 				const auto from = size_t(std::llround(
@@ -8631,6 +8663,7 @@ private slots:
 		svs::Cache::instance().clearMemory();
 		note.pitch = 61;
 		clip->setNotes({note, middle, last});
+		QVERIFY(clip->audio());
 		compareRetained(clip->audio());
 		QVERIFY(!clip->audio()->complete);
 		if (m_guiApplication)
@@ -8647,6 +8680,7 @@ private slots:
 						.save("doc/svs/validation/SVS-segments-native-progress.png"));
 		}
 		QTRY_VERIFY_WITH_TIMEOUT(clip->status() == "Ready", 180000);
+		QVERIFY(clip->audio());
 		compareRetained(clip->audio());
 		auto states = clip->audio()->feedback["segments"].toArray();
 		QVERIFY(!states[0].toObject()["cached"].toBool());

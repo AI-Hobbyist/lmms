@@ -196,7 +196,8 @@ void markComputeCacheHit(QJsonObject& feedback)
 {
 	auto cached = [](QJsonObject execution) {
 		execution["cacheHit"] = true;
-		for (const auto& field : QStringList{"providerEvidence", "runMilliseconds", "resources", "workerEpoch"})
+		for (const auto& field : QStringList{
+				 "providerEvidence", "runMilliseconds", "resources", "workerEpoch", "executionMode", "processId"})
 		{
 			execution.remove(field);
 		}
