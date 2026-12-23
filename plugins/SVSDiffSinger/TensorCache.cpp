@@ -140,6 +140,39 @@ std::string TensorCache::key(const std::string& identity, const Tensors& inputs)
 	}
 	return hash.finish();
 }
+Tensors TensorCache::infer(CpuModel& model, const std::string& stageIdentity, const Tensors& inputs,
+	const std::atomic<bool>& cancelled, Json& stages) const
+{
+	if (cancelled.load()) { throw std::runtime_error("Cancelled"); }
+	const auto route = model.computeIdentity();
+	const auto cacheKey = m_directory.empty() ? std::string{} : key(route + stageIdentity, inputs);
+	Tensors output;
+	const bool hit = load(cacheKey, output);
+	if (!hit)
+	{
+		output = model.run(inputs, cancelled);
+		if (cancelled.load()) { throw std::runtime_error("Cancelled"); }
+		if (!cacheKey.empty())
+		{
+			const auto effective = model.computeIdentity();
+			save(effective == route ? cacheKey : key(effective + stageIdentity, inputs), output);
+		}
+	}
+	if (cancelled.load()) { throw std::runtime_error("Cancelled"); }
+	auto execution = model.execution();
+	execution["cacheHit"] = hit;
+	if (hit)
+	{
+		for (const auto* field :
+			{"providerEvidence", "runMilliseconds", "resources", "workerEpoch", "executionMode", "processId"})
+		{
+			execution.erase(field);
+		}
+	}
+	stages.push_back(std::move(execution));
+	return output;
+}
+
 bool TensorCache::load(const std::string& key, Tensors& outputs) const
 {
 	outputs.clear();

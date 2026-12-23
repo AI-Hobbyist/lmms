@@ -36,12 +36,12 @@ inline std::string fixtureModel()
 		+ messageField(11, port("y")) + messageField(12, port("z"));
 	return integerField(1, 8) + messageField(7, graph) + messageField(8, integerField(2, 17));
 }
-inline std::string identityModel(uint32_t dtype, bool scalar)
+inline std::string identityModel(uint32_t dtype, bool scalar, const char* operation = "Identity")
 {
 	const auto shape = scalar ? std::string{} : messageField(1, integerField(1, 4));
 	const auto type = messageField(1, integerField(1, dtype) + messageField(2, shape));
 	const auto port = [&](const char* name) { return messageField(1, name) + messageField(2, type); };
-	const auto node = messageField(1, "x") + messageField(2, "z") + messageField(4, "Identity");
+	const auto node = messageField(1, "x") + messageField(2, "z") + messageField(4, operation);
 	const auto graph = messageField(1, node) + messageField(2, "identity-types") + messageField(11, port("x"))
 		+ messageField(12, port("z"));
 	return integerField(1, 8) + messageField(7, graph) + messageField(8, integerField(2, 17));

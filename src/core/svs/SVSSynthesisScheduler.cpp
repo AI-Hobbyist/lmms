@@ -111,6 +111,11 @@ void SynthesisScheduler::cancelAll()
 		job->control->cancel();
 	m_queue.clear();
 }
+void SynthesisScheduler::resetProject()
+{
+	cancelAll();
+	releaseProjectGpu();
+}
 void SynthesisScheduler::dispatch()
 {
 	if (m_stopping)
@@ -136,7 +141,8 @@ void SynthesisScheduler::dispatch()
 		m_peak = std::max(m_peak, m_active);
 		job->state("Rendering");
 		m_pool.start(QRunnable::create([this, job] {
-			auto models = job->usesComputePolicy ? retainComputeModels() : std::shared_ptr<void>{};
+			auto models = job->usesComputePolicy && !job->control->cancelled ? retainComputeModels(job->input.document)
+																			 : std::shared_ptr<void>{};
 			QString error;
 			std::shared_ptr<const Audio> result;
 			QVector<SynthesisSegment> completedSegments;

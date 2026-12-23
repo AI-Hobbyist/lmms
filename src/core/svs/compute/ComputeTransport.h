@@ -182,6 +182,18 @@ public:
 	Json request(Json request, unsigned seconds = 300)
 	{
 		std::lock_guard<std::mutex> lock(mutex);
+		return requestLocked(std::move(request), seconds);
+	}
+
+	template <class Predicate> void releaseVoice(const std::string& owner, Predicate unused)
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		if (unused()) { requestLocked({{"op", "releaseVoice"}, {"owner", owner}}, 30); }
+	}
+
+private:
+	Json requestLocked(Json request, unsigned seconds)
+	{
 		if (local)
 		{
 			auto reply = local->control(request);
@@ -244,7 +256,6 @@ public:
 		}
 	}
 
-private:
 	void launch(const fs::path& directory);
 	void stop();
 	void write(const void* data, size_t size);

@@ -1,5 +1,6 @@
 #include "SVSTrack.h"
 #include "SVSClip.h"
+#include "SVSComputePolicy.h"
 #include "SVSTimeMapping.h"
 #include "SVSSynthesisScheduler.h"
 #include "SVSXml.h"
@@ -117,6 +118,7 @@ SVSTrack::SVSTrack(TrackContainer* tc)
 		}
 		if (contentChanged)
 		{
+			m_computeVoice = svs::bindComputeVoice(m_voice);
 			++m_capabilityRequest;
 			m_capabilitiesReady = false;
 			m_capabilities = {};
@@ -185,6 +187,7 @@ void SVSTrack::bindVoice(const QString& plugin, const QString& voice)
 			std::apply([&](auto&... values) {
 				std::apply([&](auto&... previous) { (std::swap(values, previous), ...); }, *saved);
 			}, current);
+			target->m_computeVoice = svs::bindComputeVoice(target->m_voice);
 			emit target->dataChanged();
 		}, [track] {
 			if (track)
@@ -209,6 +212,8 @@ void SVSTrack::bindVoice(const QString& plugin, const QString& voice)
 			m_voice = v;
 			break;
 		}
+	// Acquire the replacement before dropping the old binding, including same-voice restores.
+	m_computeVoice = svs::bindComputeVoice(m_voice);
 	// Local developer fixtures are opt-in configuration, never SDK/package resources.
 	if (plugin == "org.lmms.svs.example")
 		for (const auto& key : {QString("avatarPath"), QString("portraitPath")})
@@ -650,6 +655,7 @@ void SVSTrack::loadTrackSpecificSettings(const QDomElement& node)
 		m_pluginId = node.attribute("pluginId");
 		m_voiceId = node.attribute("voiceId");
 		m_voice = {};
+		m_computeVoice.reset();
 		m_capabilities = {};
 		svs::addHostVolume(m_capabilities);
 		m_capabilitiesReady = false;

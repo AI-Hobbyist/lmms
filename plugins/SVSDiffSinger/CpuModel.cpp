@@ -171,25 +171,7 @@ void CpuModel::setComputePolicy(const Json& policy)
 	m_computeSession.reset();
 	m_execution = Json::object();
 	m_fallbackReason = reason;
-	const svsc_session_desc options{sizeof(options), 0, backend.c_str(), device.c_str(), m_stage.c_str(), ""};
-	try
-	{
-		m_computeSession.emplace(m_computeModel->session(options));
-	}
-	catch (const svs_compute::Error& error)
-	{
-		if (backend != "directml"
-			|| (error.status != SVSC_BACKEND_FAILURE && error.status != SVSC_UNAVAILABLE
-				&& error.status != SVSC_WORKER_LOST))
-		{
-			throw;
-		}
-		m_fallbackReason = error.what();
-		backend = "cpu";
-		device = "cpu";
-		const svsc_session_desc cpu{sizeof(cpu), 0, "cpu", "cpu", m_stage.c_str(), ""};
-		m_computeSession.emplace(m_computeModel->session(cpu));
-	}
+	// Stage input assembly needs the signature, but a tensor cache hit never needs a device session.
 	m_backend = backend;
 	m_device = device;
 	m_requestedBackend = requestedBackend;
@@ -227,6 +209,12 @@ Tensors CpuModel::run(const Tensors& inputs, const std::atomic<bool>& cancelled)
 		if (cancelled.load())
 		{
 			throw std::runtime_error("Cancelled");
+		}
+		if (!m_computeSession)
+		{
+			const svsc_session_desc options{
+				sizeof(options), 0, m_backend.c_str(), m_device.c_str(), m_stage.c_str(), ""};
+			m_computeSession.emplace(m_computeModel->session(options));
 		}
 		std::vector<svsc_tensor> tensors;
 		for (const auto& input : inputs)

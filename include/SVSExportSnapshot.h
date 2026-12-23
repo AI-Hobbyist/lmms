@@ -23,6 +23,7 @@ public:
 		bool declarationPending = false;
 		bool catalogPending = false;
 		QString voicePackage;
+		std::shared_ptr<void> computeVoice;
 	};
 	enum class State
 	{

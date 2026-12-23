@@ -1,3 +1,4 @@
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -16,6 +17,19 @@ void require(bool condition, const char* message)
 	{
 		throw std::runtime_error(message);
 	}
+}
+Json afterGpuRelease(const svs_compute::Context& context)
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+	auto status = Json::parse(context.memoryStatus());
+	while (status.at("gpuReleasePending").get<bool>())
+	{
+		require(std::chrono::steady_clock::now() < deadline, "GPU release did not finish");
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		status = Json::parse(context.memoryStatus());
+	}
+	require(status.at("releaseError") == "", "GPU release failed");
+	return status;
 }
 template <class F> void rejects(F&& function, svsc_status expected)
 {
@@ -79,6 +93,27 @@ int main(int argc, char** argv)
 										{sizeof(svsc_tensor), SVSC_FLOAT32, "y", 2, 0, shape, sizeof(y), y}};
 		svsc_session_desc options{sizeof(options), 0, "cpu", "cpu", "conformance", ""};
 		Json report{{"cpu", Json::object()}};
+		if (functional)
+		{
+			const auto randomPath = root / "B1-seed-fixture.onnx";
+			{
+				std::ofstream file(randomPath, std::ios::binary);
+				file << svsc::identityModel(SVSC_FLOAT32, false, "RandomNormalLike");
+			}
+			Cleanup randomCleanup{randomPath};
+			svsc_model_desc seeded{sizeof(seeded), 41, rootText.c_str(), "B1-seed-fixture.onnx", "seed-v1"};
+			int64_t size = 4;
+			const std::vector<svsc_tensor> data{{sizeof(svsc_tensor), SVSC_FLOAT32, "x", 1, 0, &size, sizeof(x), x}};
+			auto firstSeed = context.model(seeded).session(options);
+			const auto first = firstSeed.createRun().run(data);
+			const auto same = firstSeed.createRun().run(data);
+			seeded.seed = 42;
+			const auto different = context.model(seeded).session(options).createRun().run(data);
+			require(std::memcmp(first.value().tensors[0].data, same.value().tensors[0].data, sizeof(x)) == 0,
+				"Fixed seed drifted after first inference");
+			require(std::memcmp(first.value().tensors[0].data, different.value().tensors[0].data, sizeof(x)) != 0,
+				"Distinct random seeds reused a stochastic session");
+		}
 		if (!functional)
 		{
 			auto session = model.session(options);
@@ -294,6 +329,48 @@ int main(int argc, char** argv)
 #ifdef _WIN32
 				require((route["processId"].get<DWORD>() == GetCurrentProcessId()) == local, "Wrong DML process");
 #endif
+				const auto before = Json::parse(context.memoryStatus());
+				{
+					auto render = library.retainModels();
+					library.releaseProjectGpu();
+					const auto pending = Json::parse(context.memoryStatus());
+					require(pending["gpuReleasePending"] && pending["gpu"]["residentSessions"] != 0,
+						"Project release interrupted active inference");
+				}
+				const auto released = afterGpuRelease(context);
+				require(released["policy"] == "resident" && released["gpu"]["residentSessions"] == 0
+						&& released["cpu"]["residentSessions"] == before["cpu"]["residentSessions"],
+					"New project must release GPU residency only");
+				// Two tracks use A. B shares one model with A, and keeps rendering during the switch.
+				auto firstTrack = library.bindVoice("A");
+				auto secondTrack = library.bindVoice("A");
+				auto otherTrack = library.bindVoice("B");
+				auto sharedDesc = desc;
+				sharedDesc.fingerprint = "shared-vocoder";
+				auto sharedModel = context.model(sharedDesc);
+				auto exclusiveDesc = desc;
+				exclusiveDesc.fingerprint = "A-acoustic";
+				auto exclusive = context.model(exclusiveDesc);
+				{
+					auto singer = library.retainModels("A");
+					auto nested = context.retainModels();
+					sharedModel.session(options).createRun().run(inputs);
+					exclusive.session(options).createRun().run(inputs);
+				}
+				auto singerB = library.retainModels("B");
+				auto otherSeed = sharedDesc;
+				otherSeed.seed = 77;
+				auto sharedSession = context.model(otherSeed).session(options);
+				sharedSession.createRun().run(inputs);
+				firstTrack = library.bindVoice("C");
+				require(afterGpuRelease(context)["gpu"]["residentSessions"] == 2,
+					"Same model must be shared across voices and deterministic seeds");
+				secondTrack = library.bindVoice("C");
+				require(afterGpuRelease(context)["gpu"]["residentSessions"] == 1,
+					"Last A binding should free only its exclusive model");
+				auto unaffected = sharedSession.createRun().run(inputs);
+				require(static_cast<const float*>(unaffected.value().tensors[0].data)[0] == 5,
+					"Switching A affected the shared model used by B");
 				std::cout << "PASS " << mode << " DirectML " << id << " " << device.at("name") << " DML nodes "
 						  << route["providerEvidence"]["dmlNodes"] << std::endl;
 				continue;

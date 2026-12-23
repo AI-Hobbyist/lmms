@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "ConfigManager.h"
+#include "SVSModel.h"
 #include "svs_compute.hpp"
 
 namespace lmms::svs {
@@ -35,6 +36,8 @@ svs_compute::Library library(const std::filesystem::path& directory)
 	return svs_compute::Library(directory.parent_path().parent_path() / "plugins" / "libSVSCompute.so");
 #endif
 }
+std::string voiceOwner(const QString& plugin, const QString& voice, const QString& version)
+{ return QJsonDocument(QJsonArray{plugin, voice, version}).toJson(QJsonDocument::Compact).toStdString(); }
 QJsonObject probeDevice(const QString& id, bool fresh)
 {
 	std::lock_guard<std::mutex> lock(probeMutex);
@@ -283,11 +286,37 @@ void applyComputeMemorySettings(const QString& policy, int idleSeconds)
 	config->setValue("svs", "computeIdleSeconds", QString::number(std::clamp(idleSeconds, 1, 86400)));
 	requestedComputePolicy();
 }
-std::shared_ptr<void> retainComputeModels()
+void releaseProjectGpu()
 {
 	try
 	{
-		return library(runtimeDirectory()).retainModels();
+		library(runtimeDirectory()).releaseProjectGpu();
+	}
+	catch (const std::exception& error)
+	{
+		qWarning("SVS project GPU release: %s", error.what());
+	}
+}
+std::shared_ptr<void> bindComputeVoice(const Voice& voice)
+{
+	if (voice.id.isEmpty() || voice.metadata.value("engineType") != "ai") { return {}; }
+	try
+	{
+		return library(runtimeDirectory()).bindVoice(voiceOwner(voice.pluginId, voice.id, voice.version));
+	}
+	catch (const std::exception& error)
+	{
+		qWarning("SVS compute voice binding: %s", error.what());
+		return {};
+	}
+}
+std::shared_ptr<void> retainComputeModels(const QJsonObject& document)
+{
+	try
+	{
+		const auto owner = voiceOwner(document.value("pluginId").toString(), document.value("voiceId").toString(),
+			document.value("voiceVersion").toString());
+		return library(runtimeDirectory()).retainModels(owner);
 	}
 	catch (const std::exception& error)
 	{

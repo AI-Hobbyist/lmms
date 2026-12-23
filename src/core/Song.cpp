@@ -45,6 +45,7 @@
 #include <QEvent>
 #include <QMessageBox>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QScopedValueRollback>
 
 #include <algorithm>
@@ -73,6 +74,7 @@
 #include "PatternStore.h"
 #include "SampleTrack.h"
 #include "SVCTrack.h"
+#include "SVSSynthesisScheduler.h"
 #include "SVSTrack.h"
 #include "PatternTrack.h"
 #include "PianoRoll.h"
@@ -1203,6 +1205,7 @@ void Song::createNewProject()
 
 	m_loadingProject = true;
 
+	svs::SynthesisScheduler::instance().resetProject();
 	clearProject();
 
 	Engine::projectJournal()->setJournalling( false );
@@ -1250,6 +1253,11 @@ void Song::createNewProjectFromTemplate( const QString & templ )
 		throw agent::AgentProjectResetError();
 	}
 #endif
+	// A rejected template keeps the current project and its resident voices.
+	const auto connection = connect(
+		this, &Song::projectAboutToReset, this, [] { svs::SynthesisScheduler::instance().resetProject(); },
+		Qt::SingleShotConnection);
+	const auto disconnectReset = qScopeGuard([&] { disconnect(connection); });
 	loadProject( templ );
 	// clear file-name so that user doesn't overwrite template when
 	// saving...

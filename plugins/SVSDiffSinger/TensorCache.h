@@ -8,6 +8,8 @@ class TensorCache
 public:
 	explicit TensorCache(fs::path directory, uint64_t maximumBytes = 512 * 1024 * 1024);
 	static std::string key(const std::string& identity, const Tensors& inputs);
+	Tensors infer(CpuModel& model, const std::string& stageIdentity, const Tensors& inputs,
+		const std::atomic<bool>& cancelled, Json& stages) const;
 	bool load(const std::string& key, Tensors& outputs) const;
 	void save(const std::string& key, const Tensors& outputs) const;
 

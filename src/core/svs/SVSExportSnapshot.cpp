@@ -61,6 +61,7 @@ QVector<ExportSnapshot::Region> ExportSnapshot::capture(Song& song, uint32_t rat
 				region.contentOffset = -int(clip->startTimeOffset());
 				const bool nativeClip = clip->getTrack() == track;
 				region.input = clip->captureInput(rate, *track);
+				region.computeVoice = track->computeVoiceBinding();
 				region.volume = clip->volumeAutomation();
 				region.plugin = Registry::instance().plugin(track->pluginId());
 				region.mixContext = mixContext(*track);
@@ -246,6 +247,11 @@ QString ExportSnapshot::locate(int index, const QString& reason) const
 void ExportSnapshot::finish(State state)
 {
 	m_state = state;
+	// Frozen PCM no longer needs GPU models. Running jobs hold their own render leases.
+	for (auto& region : m_regions)
+	{
+		region.computeVoice.reset();
+	}
 	if (m_completionScheduled)
 		return;
 	m_completionScheduled = true;
@@ -322,6 +328,7 @@ void ExportSnapshot::awaitCatalog(int index)
 		if (voice.pluginId == id && voice.id == region.input.voiceId)
 		{
 			region.voicePackage = voice.package;
+			region.computeVoice = bindComputeVoice(voice);
 			region.input.document.remove("cacheOnlyKey");
 			region.input.document["voiceVersion"] = voice.version;
 			region.input.document["pluginVersion"] = voice.metadata["pluginVersion"];

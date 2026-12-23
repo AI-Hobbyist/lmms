@@ -8288,6 +8288,91 @@ private slots:
 			editor.close();
 		}
 	}
+	void diffSingerVoiceSwitchAndCache()
+	{
+		const auto root = qEnvironmentVariable("SVS_DIFFSINGER_FIXTURE_ROOT");
+		const auto otherRoot = qEnvironmentVariable("SVS_DIFFSINGER_SECOND_FIXTURE_ROOT");
+		if (root.isEmpty() || otherRoot.isEmpty()) { QSKIP("Two explicit DiffSinger voices required"); }
+		const QString id = "org.lmms.svs.diffsinger";
+		const auto key = "engine_" + QString::fromLatin1(id.toUtf8().toHex());
+		auto* config = ConfigManager::inst();
+		const auto saved = config->value("svsEngineSettings", key);
+		const auto restore = qScopeGuard([&] { config->setValue("svsEngineSettings", key, saved); });
+		const QJsonObject settings{
+			{"diffsinger.voicebankDirectories", QJsonArray{root, otherRoot}}, {"diffsinger.renderSteps", 5}};
+		config->setValue(
+			"svsEngineSettings", key, QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
+		auto& registry = svs::Registry::instance();
+		QString error;
+		QVERIFY2(registry.refreshCatalog(id, settings, error), qPrintable(error));
+		QStringList voices;
+		for (const auto& voice : registry.voices())
+		{
+			if (voice.pluginId == id) { voices.append(voice.id); }
+		}
+		QCOMPARE(voices.size(), 2);
+		auto* song = Engine::getSong();
+		QPointer<SVSTrack> track = new SVSTrack(song);
+		QPointer<SVSTrack> other = new SVSTrack(song);
+		const auto cleanup = qScopeGuard([&] {
+			delete track.data();
+			delete other.data();
+		});
+		track->bindVoice(id, voices[0]);
+		other->bindVoice(id, voices[1]);
+		QTRY_VERIFY_WITH_TIMEOUT(track->capabilitiesReady() && other->capabilitiesReady(), 15000);
+		QVERIFY(track->computeVoiceBinding() && other->computeVoiceBinding());
+		auto* clip = static_cast<SVSClip*>(track->createClip(0));
+		svs::Note note;
+		note.id = "cache-edit";
+		note.lyric = QString::fromUtf8("你");
+		note.duration = 47;
+		note.pitch = 60;
+		clip->setNotes({note});
+		QTRY_VERIFY_WITH_TIMEOUT(clip->status() == "Ready" || clip->status().startsWith("Failed"), 180000);
+		QVERIFY2(clip->audio() && clip->audio()->complete, qPrintable(clip->status()));
+		QVERIFY(clip->setParameter("diffsinger.gender", .25));
+		QTRY_VERIFY_WITH_TIMEOUT(clip->status() == "Ready" || clip->status().startsWith("Failed"), 180000);
+		QVERIFY2(clip->audio() && clip->audio()->complete, qPrintable(clip->status()));
+		QSet<QString> cached;
+		bool acousticRan = false;
+		for (const auto& entry : clip->audio()->feedback.value("computeStages").toArray())
+		{
+			const auto stage = entry.toObject();
+			const auto name = stage.value("stage").toString();
+			if (stage.value("cacheHit").toBool())
+			{
+				cached.insert(name);
+				QVERIFY(!stage.contains("providerEvidence") && !stage.contains("processId")
+					&& !stage.contains("runMilliseconds"));
+			}
+			else if (name.startsWith("acoustic/"))
+			{
+				acousticRan = true;
+				if (qEnvironmentVariableIsSet("SVS_DIFFSINGER_TEST_DEVICE"))
+				{
+					QCOMPARE(stage.value("effectiveBackend").toString(), QString("directml"));
+				}
+			}
+		}
+		QVERIFY(cached.contains("duration.linguistic") && cached.contains("duration"));
+		QVERIFY(acousticRan);
+
+		auto* otherClip = static_cast<SVSClip*>(other->createClip(0));
+		note.id = "other-voice";
+		note.pitch = 65;
+		otherClip->setNotes({note});
+		track->bindVoice(id, voices[1]);
+		QTRY_VERIFY_WITH_TIMEOUT(otherClip->status() == "Ready" || otherClip->status().startsWith("Failed"), 180000);
+		QVERIFY2(otherClip->audio() && otherClip->audio()->complete, qPrintable(otherClip->status()));
+		const auto unaffected = otherClip->audio();
+		QTRY_VERIFY_WITH_TIMEOUT(clip->status() == "Ready" || clip->status().startsWith("Failed"), 180000);
+		QVERIFY2(clip->audio() && clip->audio()->complete, qPrintable(clip->status()));
+		QCOMPARE(otherClip->audio(), unaffected);
+		QCOMPARE(track->voiceId(), other->voiceId());
+		song->createNewProject();
+		QVERIFY(!track && !other);
+	}
 	void diffSingerCpuAudioPlaybackAndExport()
 	{
 		const auto root = qEnvironmentVariable("SVS_DIFFSINGER_FIXTURE_ROOT");

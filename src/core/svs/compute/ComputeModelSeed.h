@@ -17,6 +17,7 @@ class ModelSeed
 	};
 	uint32_t m_seed;
 	uint64_t m_nodes = 0;
+	bool m_seedIndependent = true;
 	fs::path m_directory;
 	static uint64_t varint(std::string_view text, size_t& offset)
 	{
@@ -156,6 +157,13 @@ class ModelSeed
 		const bool random = kind == 2 && (domain.empty() || domain == "ai.onnx")
 			&& (operation == "RandomNormal" || operation == "RandomNormalLike" || operation == "RandomUniform"
 				|| operation == "RandomUniformLike" || operation == "Bernoulli");
+		// Keep opaque domains and other stochastic operators isolated even when we do not rewrite them.
+		if (kind == 2
+			&& (random || (!domain.empty() && domain != "ai.onnx") || operation == "Multinomial"
+				|| operation == "Dropout"))
+		{
+			m_seedIndependent = false;
+		}
 		std::string out;
 		out.reserve(text.size() + 32);
 		for (const auto& field : source)
@@ -242,6 +250,7 @@ public:
 		, m_directory(fs::canonical(path.parent_path()))
 	{
 	}
+	bool seedIndependent() const { return m_seedIndependent; }
 	std::string read(const fs::path& path)
 	{
 		const auto size = fs::file_size(path);

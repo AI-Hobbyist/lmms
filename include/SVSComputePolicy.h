@@ -8,6 +8,7 @@
 #include <memory>
 
 namespace lmms::svs {
+struct Voice;
 class ComputePolicyUpdates : public QObject
 {
 	Q_OBJECT
@@ -26,7 +27,9 @@ void refreshComputePolicy(QJsonObject& document);
 void recordComputeExecution(QJsonObject& document, const QJsonArray& stages);
 void markComputeCacheHit(QJsonObject& feedback);
 void applyComputeMemorySettings(const QString& policy, int idleSeconds);
-std::shared_ptr<void> retainComputeModels();
+void releaseProjectGpu();
+std::shared_ptr<void> bindComputeVoice(const Voice& voice);
+std::shared_ptr<void> retainComputeModels(const QJsonObject& document);
 bool applyComputeSettings(const QString& backend, const QString& device);
 } // namespace lmms::svs
 #endif

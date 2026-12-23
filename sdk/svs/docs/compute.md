@@ -31,8 +31,12 @@ static dimensions and repeated symbolic dimensions before execution.
 Model paths must be relative, resolve within the canonical explicit authorized
 root, and exist; external tensor data is validated against that same root,
 including symlinks/junctions. No scripts or disk-wide model discovery. Fingerprint
-includes model and external data. Seed rewrite preserves existing DiffSinger
-random-node semantics and participates in model/session identity.
+includes model and external data. Within a single context and device, matching
+model descriptors share a session across voices. Seeds may differ only when the
+ONNX graph is known to be seed independent. Random operators and opaque domains
+keep separate seed identities. The first run uses the freshly seeded session.
+Subsequent runs of rewritten graphs reset it even after cancellation or failure.
+A shared session can still allocate temporary tensors and device workspace.
 
 ## Execution mode
 
@@ -118,8 +122,14 @@ The host records these effective stage routes before storing PCM and updating
 retained segment signatures. Diagnostic reason text and override ordering do not
 change content identity; different effective stage routes do.
 
-Tensor and PCM cache hits set `cacheHit=true` and omit provider evidence and run timing:
-reading a tensor file is not evidence of a GPU run. Actual worker runs can include
+DiffSinger looks up tensors before opening a device session. The context caches
+validated port signatures independently of the random seed. The two duration
+stages use separate keys derived from the voice fingerprint, route, seed and
+actual input tensors. A pitch or speaker edit changes the duration key when it
+changes `ph_midi` or `spk_embed`, while identical linguistic inputs can be reused.
+
+Tensor and PCM cache hits set `cacheHit=true` and omit provider evidence and run timing.
+Actual worker runs can include
 Windows working-set/peak working-set bytes and sampled DXGI local memory usage,
 budget and peak observed usage. The observed GPU peak is sampled after runs, not
 a continuous driver high-water measurement. A failed GPU stage is retried once on
@@ -192,6 +202,25 @@ stages. Destroy the lease to start the idle timer or release immediately. Releas
 does not invalidate session handles or owned output tensors: a later run lazily
 loads the same model and route again. `Context::memoryStatus()` reports policy,
 active leases, resident sessions and release errors for diagnostics.
+
+### Project and voice GPU residency
+
+Check the returned API size and feature bits before using the optional tail.
+`SVSC_FEATURE_GPU_RELEASE` enables `release_project_gpu`. Calling
+`Library::releaseProjectGpu()` schedules a GPU trim after current renders finish.
+New outer voice renders wait for the trim. CPU sessions, cached PCM and the memory
+policy are preserved. `memory_status` reports `gpuReleasePending` and `releaseError`.
+
+`SVSC_FEATURE_VOICE_RESIDENCY` enables `voice_binding`, `begin_voice_render` and
+`end_voice_render`. Keep a `Library::bindVoice(owner)` token for each track and
+share it with pending exports. Scope `Library::retainModels(owner)` around the
+render on the same thread, releasing nested leases in reverse order. Ordinary
+nested leases inherit the current voice. LMMS uses a compact JSON array of the
+plugin ID, voice ID and voice version as the owner. It is separate from model
+identity. Once the last binding and render end, the monitor removes that owner
+from DirectML models, even in resident mode. Shared models remain available.
+Active session handles defer unloading until released. Untagged SDK clients
+use an anonymous owner and remain subject to the global memory policy.
 
 Destroy contexts and their child handles before unloading the engine library.
 On Windows, do this from normal engine cleanup, outside `DllMain` and DLL static

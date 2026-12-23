@@ -7,6 +7,7 @@
 #include <set>
 
 #include "Speaker.h"
+#include "TensorCache.h"
 namespace diffsinger {
 namespace {
 Tensor ints(const std::vector<int64_t>& values)
@@ -29,7 +30,7 @@ Duration::Duration(Ort::Env& environment, std::shared_ptr<const VoicePackage> vo
 	}
 }
 DurationPlan Duration::predict(const std::vector<NoteInput>& input, const svs_sdk::TempoMap& tempo, double origin,
-							   const Json& parameters, const std::atomic<bool>& cancelled)
+	const Json& parameters, const std::atomic<bool>& cancelled, const fs::path& cacheDirectory)
 {
 	if (input.size() > 4096)
 	{
@@ -234,8 +235,9 @@ DurationPlan Duration::predict(const std::vector<NoteInput>& input, const svs_sd
 			inputs["blend"] = Tensor::make(ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, {1, int64_t(tokens.size())},
 										   std::vector<float>(tokens.size(), 0));
 		}
-		auto encoded = m_linguistic->run(inputs, cancelled);
-		result.computeStages.push_back(m_linguistic->execution());
+		const TensorCache cache(cacheDirectory);
+		const auto identity = "/seed=1/duration.v1/" + m_voice->fingerprint;
+		auto encoded = cache.infer(*m_linguistic, identity + "/linguistic", inputs, cancelled, result.computeStages);
 		Tensors dur{{"encoder_out", std::move(encoded.at("encoder_out"))},
 					{"x_masks", std::move(encoded.at("x_masks"))},
 					{"ph_midi", ints(pitches)}};
@@ -251,8 +253,9 @@ DurationPlan Duration::predict(const std::vector<NoteInput>& input, const svs_sd
 			dur["spk_embed"] = Tensor::make(ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
 											{1, int64_t(tokens.size()), int64_t(embedding.size())}, repeated);
 		}
-		result.predictions = m_duration->run(dur, cancelled).at("ph_dur_pred").values<float>();
-		result.computeStages.push_back(m_duration->execution());
+		result.predictions = cache.infer(*m_duration, identity + "/duration", dur, cancelled, result.computeStages)
+								 .at("ph_dur_pred")
+								 .values<float>();
 		if (result.predictions.size() != tokens.size())
 		{
 			throw std::runtime_error("Duration output length does not match phonemes");

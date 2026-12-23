@@ -34,6 +34,7 @@ public:
 	void bindVoice(const QString&, const QString&);
 	void restoreVoiceName();
 	const svs::Voice& voice() const { return m_voice; }
+	const std::shared_ptr<void>& computeVoiceBinding() const { return m_computeVoice; }
 	QString avatarPath() const { return m_portraitSettings.value("avatarPath").toString(m_voice.avatar); }
 	QString portraitPath() const { return m_portraitSettings.value("portraitPath").toString(m_voice.portrait); }
 	FloatModel* volumeModel() { return &m_volume; }
@@ -79,6 +80,7 @@ private:
 	QString m_pluginId, m_voiceId;
 	bool m_customName = false;
 	svs::Voice m_voice;
+	std::shared_ptr<void> m_computeVoice;
 	svs::Capabilities m_capabilities;
 	bool m_capabilitiesReady = false;
 	QVector<svs::Dictionary> m_dictionaries;

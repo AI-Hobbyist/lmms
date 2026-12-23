@@ -21,6 +21,7 @@ public:
 		PartialCallback = {}, QVector<SynthesisSegment> retained = {});
 	void cancel(const std::shared_ptr<RenderControl>&);
 	void cancelAll();
+	void resetProject();
 	void shutdown();
 		void setBudget(int budget);
 	QThreadPool& declarationPool() { return m_declarationPool; }

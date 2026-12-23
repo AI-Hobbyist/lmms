@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <type_traits>
 
 #include "ComputeDevice.h"
@@ -110,10 +111,21 @@ struct ModelSession
 {
 	fs::path path;
 	std::string seedBytes, key;
+	std::set<std::string> owners;
+	bool releaseWhenUnused = false;
+	uint32_t seed = 0;
+	bool seedIndependent = false;
+	bool started = false;
 	uint64_t handle = 0, references = 0, used = 0;
 	Ort::Session session{nullptr};
 	Json signature, providers = Json::object();
 	bool profileActive = false;
+	void readModel()
+	{
+		ModelSeed reader(path, seed);
+		seedBytes = reader.read(path);
+		seedIndependent = reader.seedIndependent();
+	}
 	void reset(Ort::Env& env, Device& device, const std::string& backend, const std::string& id)
 	{
 		if (session && profileActive) { captureProfile(); }
@@ -123,6 +135,7 @@ struct ModelSession
 		const auto prefix = fs::temp_directory_path() / token();
 		options.EnableProfiling(prefix.c_str());
 		profileActive = true;
+		started = false;
 		if (seedBytes.empty()) { session = Ort::Session(env, path.c_str(), options); }
 		else
 		{
@@ -158,6 +171,15 @@ struct ModelSession
 		input.close();
 		std::error_code error;
 		fs::remove(fs::u8path(file.get()), error);
+	}
+	void unload()
+	{
+		if (session) { captureProfile(); }
+		session = Ort::Session(nullptr);
+		std::string{}.swap(seedBytes);
+		providers = Json::object();
+		owners.clear();
+		releaseWhenUnused = false;
 	}
 	~ModelSession()
 	{
@@ -201,16 +223,44 @@ struct ComputeRuntime::State
 		{
 			for (auto& item : sessions)
 			{
-				auto& model = *item.second;
-				if (model.session) { model.captureProfile(); }
-				model.session = Ort::Session(nullptr);
-				std::string{}.swap(model.seedBytes);
-				model.providers = Json::object();
+				item.second->unload();
 			}
 			device.releaseGpu();
 			++trimCount;
 		}
 		return memoryStatus();
+	}
+	void releaseUnusedGpu()
+	{
+		for (const auto& item : sessions)
+		{
+			if (item.second->session) { return; }
+		}
+		device.releaseGpu();
+	}
+	void releaseVoice(const std::string& owner)
+	{
+		if (owner.empty()) { throw Error(SVSC_INVALID_ARGUMENT, "Missing voice owner"); }
+		for (const auto& item : sessions)
+		{
+			auto& model = *item.second;
+			if (!model.owners.erase(owner) || !model.owners.empty()) { continue; }
+			if (model.references) { model.releaseWhenUnused = true; }
+			else
+			{
+				model.unload();
+			}
+		}
+		releaseUnusedGpu();
+	}
+	void release(uint64_t handle)
+	{
+		auto& model = find(handle);
+		if (--model.references == 0 && model.releaseWhenUnused)
+		{
+			model.unload();
+			releaseUnusedGpu();
+		}
 	}
 	Json inventory()
 	{
@@ -285,14 +335,20 @@ struct ComputeRuntime::State
 	}
 	Json create(const Json& request)
 	{
-		const auto model = request.at("model");
+		auto model = request.at("model");
 		const auto path = authorizedPath(
 			fs::u8path(model.at("root").get<std::string>()), fs::u8path(model.at("relative").get<std::string>()));
+		// Ownership stays outside the model identity. Untagged SDK clients share an anonymous owner.
+		const auto owner = request.value("owner", std::string{});
+		const auto seed = model.at("seed").get<uint32_t>();
+		model.erase("seed");
 		const auto key = model.dump();
 		for (auto& entry : sessions)
 		{
-			if (entry.second->key == key)
+			if (entry.second->key == key && (entry.second->seedIndependent || entry.second->seed == seed))
 			{
+				entry.second->owners.insert(owner);
+				entry.second->releaseWhenUnused = false;
 				++entry.second->references;
 				entry.second->used = ++clock;
 				return {{"session", entry.first}, {"signature", entry.second->signature}};
@@ -303,11 +359,14 @@ struct ComputeRuntime::State
 			auto victim = sessions.end();
 			for (auto iterator = sessions.begin(); iterator != sessions.end(); ++iterator)
 			{
-				if (!iterator->second->references
-					&& (victim == sessions.end() || iterator->second->used < victim->second->used))
+				if (iterator->second->references) { continue; }
+				// Reclaim a released singer's cold entry before evicting another singer's hot model.
+				if (!iterator->second->session)
 				{
 					victim = iterator;
+					break;
 				}
+				if (victim == sessions.end() || iterator->second->used < victim->second->used) { victim = iterator; }
 			}
 			if (victim == sessions.end()) { throw Error(SVSC_LIMIT_EXCEEDED, "Worker session budget exhausted"); }
 			sessions.erase(victim);
@@ -317,8 +376,10 @@ struct ComputeRuntime::State
 		value->key = key;
 		value->handle = nextHandle++;
 		value->references = 1;
+		value->owners.insert(owner);
 		value->used = ++clock;
-		value->seedBytes = ModelSeed(path, model.at("seed").get<uint32_t>()).read(path);
+		value->seed = seed;
+		value->readModel();
 		value->reset(environment, device, backend, id);
 		value->signature = {{"inputs", ports(value->session, true)}, {"outputs", ports(value->session, false)}};
 		Json result{{"session", value->handle}, {"signature", value->signature}};
@@ -334,11 +395,11 @@ struct ComputeRuntime::State
 		{
 			throw Error(SVSC_INVALID_ARGUMENT, "Input tensor count mismatch");
 		}
-		if (!model.session)
+		if (!model.session) { model.readModel(); }
+		if (!model.session || (model.started && !model.seedBytes.empty()))
 		{
-			model.seedBytes = ModelSeed(model.path, Json::parse(model.key).at("seed").get<uint32_t>()).read(model.path);
+			model.reset(environment, device, backend, id);
 		}
-		if (!model.session || !model.seedBytes.empty()) { model.reset(environment, device, backend, id); }
 		const auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
 		std::vector<Ort::Value> values;
 		std::vector<std::pair<uintptr_t, size_t>> inputRanges;
@@ -427,6 +488,8 @@ struct ComputeRuntime::State
 		auto& outputs = result.storage->values;
 		try
 		{
+			// Even a failed or cancelled Run can advance the random generator.
+			model.started = true;
 			outputs = model.session.Run(*options, inputPointers.data(), values.data(), values.size(),
 				outputPointers.data(), outputPointers.size());
 		}
@@ -535,7 +598,12 @@ Json ComputeRuntime::control(const Json& request)
 		if (operation == "memory") { return m_state->memoryStatus(); }
 		if (operation == "release")
 		{
-			--m_state->find(request.at("session").get<uint64_t>()).references;
+			m_state->release(request.at("session").get<uint64_t>());
+			return Json::object();
+		}
+		if (operation == "releaseVoice")
+		{
+			m_state->releaseVoice(request.at("owner").get<std::string>());
 			return Json::object();
 		}
 		throw Error(SVSC_INVALID_ARGUMENT, "Unknown compute operation");

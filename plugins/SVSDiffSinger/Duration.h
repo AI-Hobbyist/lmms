@@ -28,7 +28,7 @@ class Duration
 public:
 	Duration(Ort::Env&, std::shared_ptr<const VoicePackage>, const Json& policy = Json::object());
 	DurationPlan predict(const std::vector<NoteInput>&, const svs_sdk::TempoMap&, double tempoOrigin,
-						 const Json& parameters, const std::atomic<bool>&);
+		const Json& parameters, const std::atomic<bool>&, const fs::path& cacheDirectory = {});
 
 private:
 	std::shared_ptr<const VoicePackage> m_voice;

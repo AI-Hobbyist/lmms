@@ -483,8 +483,9 @@ svs_status SVS_CALL render(svs_session handle, svs_result* out)
 				= std::make_unique<diffsinger::Duration>(session.engine->environment, session.voice, policy);
 		}
 		const double origin = session.input.value("position", 0.) - session.input.value("contentOffset", 0.);
-		const auto plan = session.duration->predict(
-			session.notes, tempo, origin, session.input.value("trackParameters", Json::object()), session.cancelled);
+		const auto plan = session.duration->predict(session.notes, tempo, origin,
+			session.input.value("trackParameters", Json::object()), session.cancelled,
+			std::filesystem::u8path(session.input.value("cacheDirectory", std::string{})));
 		Json phones = Json::array();
 		for (const auto& phone : plan.phones)
 		{

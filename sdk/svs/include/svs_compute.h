@@ -24,6 +24,8 @@ extern "C" {
 #define SVSC_FEATURE_ISOLATED_WORKER UINT64_C(4)
 #define SVSC_FEATURE_CANCEL UINT64_C(8)
 #define SVSC_FEATURE_MEMORY_POLICY UINT64_C(16)
+#define SVSC_FEATURE_GPU_RELEASE UINT64_C(32)
+#define SVSC_FEATURE_VOICE_RESIDENCY UINT64_C(64)
 #define SVSC_MAX_RANK 8u
 #define SVSC_MAX_BUFFER_BYTES UINT64_C(536870912)
 
@@ -117,6 +119,12 @@ typedef struct svsc_api
 	svsc_status(SVSC_CALL* begin_render)(void);
 	svsc_status(SVSC_CALL* end_render)(void);
 	svsc_status(SVSC_CALL* memory_status)(svsc_handle context, char** json);
+	/* Optional GPU residency controls. No change to the ABI 1.0 prefix. */
+	svsc_status(SVSC_CALL* release_project_gpu)(void);
+	/* Voice renders are scoped to the calling thread. Bindings may outlive any one render. */
+	svsc_status(SVSC_CALL* voice_binding)(const char* owner, uint32_t retain);
+	svsc_status(SVSC_CALL* begin_voice_render)(const char* owner);
+	svsc_status(SVSC_CALL* end_voice_render)(void);
 } svsc_api;
 #define SVSC_API_REQUIRED_SIZE ((uint32_t)offsetof(svsc_api, set_memory_policy))
 

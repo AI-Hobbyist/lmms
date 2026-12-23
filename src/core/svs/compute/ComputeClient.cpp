@@ -36,6 +36,7 @@ struct Context : Object
 	std::mutex mutex;
 	std::atomic<size_t> allocatedBytes{0};
 	std::shared_ptr<Worker> cpu, dml;
+	std::map<std::string, Json> signatures;
 	Context(fs::path path, bool local)
 		: Object(Kind::Context)
 		, directory(std::move(path))
@@ -45,8 +46,8 @@ struct Context : Object
 	}
 	~Context() override
 	{
-		cpu.reset();
-		dml.reset();
+		// Keep the workers alive until the last monitor finishes. Unloading ORT on that
+		// thread can deadlock with the host's CRT exit lock while this thread joins it.
 		Residency::instance().contextClosed();
 	}
 	std::shared_ptr<Worker> worker(const std::string& backend, const std::string& id)
@@ -168,6 +169,7 @@ std::mutex registryMutex;
 std::map<svsc_handle, std::shared_ptr<Object>> objects;
 std::atomic<svsc_handle> nextHandle{1};
 thread_local std::string lastError;
+thread_local std::vector<std::string> renderOwners;
 
 template <class T> std::shared_ptr<T> get(svsc_handle handle, Kind kind)
 {
@@ -257,7 +259,9 @@ void initialize(Session& session, const std::string& type, const std::string& id
 {
 	RenderLease lease;
 	const auto worker = session.model->context->worker(type, id);
-	const auto response = worker->request({{"op", "session"}, {"model", session.model->descriptor}}, 120);
+	Json request{{"op", "session"}, {"model", session.model->descriptor}};
+	if (type == "directml" && !renderOwners.empty()) { request["owner"] = renderOwners.back(); }
+	const auto response = worker->request(std::move(request), 120);
 	session.worker = worker;
 	session.remote = response.at("session").get<uint64_t>();
 }
@@ -433,10 +437,30 @@ svsc_status SVSC_CALL querySignature(svsc_handle handle, char** result)
 	return call([&] {
 		RenderLease lease;
 		const auto model = get<Model>(handle, Kind::Model);
-		const auto cpu = model->context->worker("cpu", "cpu");
+		auto& context = *model->context;
+		// A seed rewrite changes random nodes, never the model's input or output ports.
+		auto identity = model->descriptor;
+		identity.erase("seed");
+		const auto key = identity.dump();
+		{
+			std::lock_guard<std::mutex> lock(context.mutex);
+			const auto cached = context.signatures.find(key);
+			if (cached != context.signatures.end())
+			{
+				outputString(cached->second, result);
+				return;
+			}
+		}
+		const auto cpu = context.worker("cpu", "cpu");
 		const auto reply = cpu->request({{"op", "session"}, {"model", model->descriptor}}, 120);
 		cpu->request({{"op", "release"}, {"session", reply.at("session")}}, 5);
-		outputString(reply.at("signature"), result);
+		const auto& signature = reply.at("signature");
+		{
+			std::lock_guard<std::mutex> lock(context.mutex);
+			if (context.signatures.size() >= 32) { context.signatures.erase(context.signatures.begin()); }
+			context.signatures.emplace(key, signature);
+		}
+		outputString(signature, result);
 	});
 }
 svsc_status SVSC_CALL createSession(svsc_handle handle, const svsc_session_desc* desc, svsc_handle* result)
@@ -742,6 +766,45 @@ svsc_status SVSC_CALL setMemoryPolicy(const char* policy, uint32_t seconds)
 		Residency::instance().configure(policy, seconds);
 	});
 }
+svsc_status SVSC_CALL releaseProjectGpu()
+{
+	return call([] { Residency::instance().releaseProjectGpu(); });
+}
+std::string checkedOwner(const char* owner)
+{
+	if (!owner || !*owner || std::strlen(owner) > 4096) { throw Error(SVSC_INVALID_ARGUMENT, "Invalid voice owner"); }
+	return owner;
+}
+svsc_status SVSC_CALL voiceBinding(const char* owner, uint32_t retain)
+{
+	return call([&] {
+		if (retain > 1) { throw Error(SVSC_INVALID_ARGUMENT, "Invalid voice binding"); }
+		Residency::instance().bind(checkedOwner(owner), retain != 0);
+	});
+}
+svsc_status SVSC_CALL beginVoiceRender(const char* owner)
+{
+	return call([&] {
+		renderOwners.push_back(checkedOwner(owner));
+		try
+		{
+			Residency::instance().begin(renderOwners.size() == 1, renderOwners.back());
+		}
+		catch (...)
+		{
+			renderOwners.pop_back();
+			throw;
+		}
+	});
+}
+svsc_status SVSC_CALL endVoiceRender()
+{
+	return call([] {
+		if (renderOwners.empty()) { throw Error(SVSC_INVALID_ARGUMENT, "Unbalanced voice render"); }
+		Residency::instance().end(renderOwners.back());
+		renderOwners.pop_back();
+	});
+}
 svsc_status SVSC_CALL beginRender()
 {
 	return call([] { Residency::instance().begin(); });
@@ -769,35 +832,42 @@ svsc_status SVSC_CALL memoryStatus(svsc_handle handle, char** output)
 	});
 }
 
-const svsc_api api{sizeof(svsc_api),
-				   SVSC_ABI_VERSION,
-				   SVSC_FEATURE_CPU | SVSC_FEATURE_ISOLATED_WORKER | SVSC_FEATURE_CANCEL | SVSC_FEATURE_MEMORY_POLICY
+const svsc_api api{
+	sizeof(svsc_api),
+	SVSC_ABI_VERSION,
+	SVSC_FEATURE_CPU | SVSC_FEATURE_ISOLATED_WORKER | SVSC_FEATURE_CANCEL | SVSC_FEATURE_MEMORY_POLICY
+		| SVSC_FEATURE_GPU_RELEASE | SVSC_FEATURE_VOICE_RESIDENCY
 #ifdef SVSC_HAS_DML
-					   | SVSC_FEATURE_DIRECTML
+		| SVSC_FEATURE_DIRECTML
 #endif
-				   ,
-				   RuntimeVersion,
-				   createContext,
-				   queryDevices,
-				   probe,
-				   createModel,
-				   querySignature,
-				   createSession,
-				   createRun,
-				   run,
-				   cancel,
-				   getResult,
-				   release,
-				   release,
-				   release,
-				   release,
-				   release,
-				   releaseString,
-				   error,
-				   setMemoryPolicy,
-				   beginRender,
-				   endRender,
-				   memoryStatus};
+	,
+	RuntimeVersion,
+	createContext,
+	queryDevices,
+	probe,
+	createModel,
+	querySignature,
+	createSession,
+	createRun,
+	run,
+	cancel,
+	getResult,
+	release,
+	release,
+	release,
+	release,
+	release,
+	releaseString,
+	error,
+	setMemoryPolicy,
+	beginRender,
+	endRender,
+	memoryStatus,
+	releaseProjectGpu,
+	voiceBinding,
+	beginVoiceRender,
+	endVoiceRender,
+};
 } // namespace svsc
 
 extern "C" SVSC_EXPORT svsc_status SVSC_CALL svsc_get_api(uint32_t version, uint32_t size, const svsc_api** output)

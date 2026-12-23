@@ -1,3 +1,11 @@
+## DiffSinger 显存回收与渲染提速（2026-12-24）
+
+- `COMPLETED` 已按 `doc/svs/DiffSingerOptimizationPlan.md` 完成 M1～M5 实现与定向测试。新建工程异步释放旧工程 GPU 会话，切歌手仅释放无人使用的独占模型。默认独立进程，保留可选同进程。共享受设备、路径、模型指纹和随机种子语义限制，临时显存仍可能增长。
+- 更新 Song、SVSTrack、调度器、导出快照、计算策略及头文件，扩展 `sdk/svs` 的可选 ABI 和说明，修改 `src/core/svs/compute/` 客户端、监控、运行时与测试，更新 `plugins/SVSDiffSinger/` 按需建会话和两级时长缓存，补充 `tests/svs/SVSIntegrationTest.cpp`。
+- `PASS` 通过 `build.py --window` 编译与 C ABI、开发目录插件核对。两种模式通过 CPU、AMD/NVIDIA DirectML 资源归属和种子测试，原生 Windows Qt 双声库合成、切换、缓存、播放、导出及示例引擎调度与冻结导出通过。详见 `build/svs-optimization-{build,fix-build,modules,final-isolated,final-inprocess,native-isolated,native-inprocess-final,example}.log`。无可靠额度读数。
+- 初次同进程联测混用声库配置导致两个示例用例失败，分开配置后通过。线程栈定位回收线程卸载运行库和主线程退出锁互等，保留 Worker 至监控线程结束后，真实合成测试正常退出。模板拒绝和撤销重做未做独立手测。性能对照与采集 `SKIPPED`，生命周期测试 `SKIPPED (Prohibited by user policy)`。
+- 分支 `dev`，基线 `bd8c8e678`。本轮用一个提交推送并核对 `origin/dev`，随后生成 `build/packages/lmms-svs-optimization-win64.exe`，仅用 `VerifyOnly` 校验固定目录 `D:\Program Files\LMMS`、清单和哈希。保留原有四条本地交接补记与无关未跟踪文件。
+
 ## SVS 异步同进程推理（2026-12-23）
 
 - M2～M5 实现与增量包交付 `COMPLETED`。见 `doc/svs/InProcessComputePlan.md`。现有 SVS 设置增加推理模式下拉框，默认独立进程，保存后重启生效。同进程省去张量 IPC，原生运行库崩溃可能使宿主退出。M1 性能实测和 M6 原生 SVC 留待后续。

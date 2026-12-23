@@ -64,9 +64,18 @@ struct LibraryState
 			throw Error(status, api && api->last_error ? api->last_error() : "Compute ABI negotiation failed");
 		}
 	}
+	void requireVoiceResidency() const
+	{
+		if (api->size < offsetof(svsc_api, end_voice_render) + sizeof(api->end_voice_render)
+			|| !(api->features & SVSC_FEATURE_VOICE_RESIDENCY) || !api->voice_binding || !api->begin_voice_render
+			|| !api->end_voice_render)
+		{
+			throw Error(SVSC_UNAVAILABLE, "Compute runtime does not support voice residency");
+		}
+	}
 	void requireMemoryPolicy() const
 	{
-		if (api->size < sizeof(svsc_api) || !(api->features & SVSC_FEATURE_MEMORY_POLICY))
+		if (api->size < offsetof(svsc_api, release_project_gpu) || !(api->features & SVSC_FEATURE_MEMORY_POLICY))
 		{
 			throw Error(SVSC_UNAVAILABLE, "Compute runtime does not support memory policy");
 		}
@@ -106,20 +115,56 @@ inline std::string string(std::shared_ptr<State> owner, svsc_status status, char
 }
 } // namespace detail
 
+class VoiceBinding
+{
+	std::shared_ptr<detail::LibraryState> m_library;
+	std::string m_owner;
+
+public:
+	VoiceBinding(std::shared_ptr<detail::LibraryState> library, std::string owner)
+		: m_library(std::move(library))
+		, m_owner(std::move(owner))
+	{
+		m_library->requireVoiceResidency();
+		m_library->check(m_library->api->voice_binding(m_owner.c_str(), 1));
+	}
+	VoiceBinding(const VoiceBinding&) = delete;
+	VoiceBinding& operator=(const VoiceBinding&) = delete;
+	~VoiceBinding() { m_library->api->voice_binding(m_owner.c_str(), 0); }
+};
+
 class RenderLease
 {
 	std::shared_ptr<detail::LibraryState> m_library;
 
+	bool m_voice;
+
 public:
-	explicit RenderLease(std::shared_ptr<detail::LibraryState> library)
+	explicit RenderLease(std::shared_ptr<detail::LibraryState> library, const std::string& owner = {})
 		: m_library(std::move(library))
+		, m_voice(!owner.empty())
 	{
-		m_library->requireMemoryPolicy();
-		m_library->check(m_library->api->begin_render());
+		if (m_voice)
+		{
+			m_library->requireVoiceResidency();
+			m_library->check(m_library->api->begin_voice_render(owner.c_str()));
+		}
+		else
+		{
+			m_library->requireMemoryPolicy();
+			m_library->check(m_library->api->begin_render());
+		}
 	}
 	RenderLease(const RenderLease&) = delete;
 	RenderLease& operator=(const RenderLease&) = delete;
-	~RenderLease() { m_library->api->end_render(); }
+	~RenderLease()
+	{
+		if (m_voice) { m_library->api->end_voice_render(); }
+		else
+		{
+			m_library->api->end_render();
+		}
+	}
 };
 
 class Result
@@ -277,12 +322,25 @@ public:
 		return Context(std::make_shared<detail::State>(m_state, handle, m_state->api->destroy_context));
 	}
 	const svsc_api& api() const { return *m_state->api; }
+	void releaseProjectGpu() const
+	{
+		const auto& table = api();
+		if (table.size < offsetof(svsc_api, release_project_gpu) + sizeof(table.release_project_gpu)
+			|| !(table.features & SVSC_FEATURE_GPU_RELEASE) || !table.release_project_gpu)
+		{
+			throw Error(SVSC_UNAVAILABLE, "Compute runtime does not support project GPU release");
+		}
+		m_state->check(table.release_project_gpu());
+	}
 	void setMemoryPolicy(const char* policy, uint32_t idleSeconds = 60) const
 	{
 		m_state->requireMemoryPolicy();
 		m_state->check(m_state->api->set_memory_policy(policy, idleSeconds));
 	}
-	std::shared_ptr<RenderLease> retainModels() const { return std::make_shared<RenderLease>(m_state); }
+	std::shared_ptr<VoiceBinding> bindVoice(const std::string& owner) const
+	{ return std::make_shared<VoiceBinding>(m_state, owner); }
+	std::shared_ptr<RenderLease> retainModels(const std::string& owner = {}) const
+	{ return std::make_shared<RenderLease>(m_state, owner); }
 };
 } // namespace svs_compute
 #endif

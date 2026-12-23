@@ -488,37 +488,9 @@ SynthesisResult Synthesis::render(const DurationPlan& plan, const std::vector<No
 			? "/repredict=" + input.at("pitchPredictionRequests").dump()
 			: std::string{};
 		const auto stageSeed = stage == "pitch" ? m_pitchSeed : m_seed;
-		const auto identity = [&] {
-			return target.computeIdentity() + "/seed=" + std::to_string(stageSeed) + "/pinyin621f8ca9/"
-				+ m_voice->fingerprint + "/" + stage + "/" + role + pitchRequest;
-		};
-		const auto key = TensorCache::key(identity(), inputs);
-		Tensors out;
-		if (cancelled.load())
-		{
-			throw std::runtime_error("Cancelled");
-		}
-		const bool cached = cache.load(key, out);
-		if (!cached)
-		{
-			out = target.run(inputs, cancelled);
-			cache.save(TensorCache::key(identity(), inputs), out);
-		}
-		auto execution = target.execution();
-		execution["cacheHit"] = cached;
-		if (cached)
-		{
-			execution.erase("providerEvidence");
-			execution.erase("runMilliseconds");
-			execution.erase("resources");
-			execution.erase("workerEpoch");
-		}
-		result.feedback["computeStages"].push_back(execution);
-		if (cancelled.load())
-		{
-			throw std::runtime_error("Cancelled");
-		}
-		return out;
+		const auto identity = "/seed=" + std::to_string(stageSeed) + "/pinyin621f8ca9/" + m_voice->fingerprint + "/"
+			+ stage + "/" + role + pitchRequest;
+		return cache.infer(target, identity, inputs, cancelled, result.feedback["computeStages"]);
 	};
 	auto tokens = [&](const std::string& stage) {
 		std::vector<int64_t> values;
